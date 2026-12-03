@@ -4,6 +4,10 @@
     {
       "path": "/api/cron",
       "schedule": "0 8 * * *"
+    },
+    {
+      "path": "/api/cron/nachholen",
+      "schedule": "0 9 * * *"
     }
   ]
 }

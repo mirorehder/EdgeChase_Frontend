@@ -18,8 +18,21 @@ const MAX_EXCERPT_MS = 4000;
 const FILE_PROCESSING_TIMEOUT_MS = 3 * 60 * 1000;
 const FILE_POLL_INTERVAL_MS = 2000;
 
+/**
+ * Zeitlimit je Gemini-Anfrage. Ohne Limit kann ein haengender Aufruf den
+ * ganzen Tageslauf bis zu Vercels 300-Sekunden-Grenze blockieren - der Lauf
+ * wird dann ohne jeden Eintrag im Protokoll abgebrochen. Genau so sahen die
+ * Laeufe vom 1. und 2. Dezember aus (Ursache nicht belegt, die Logs waren
+ * schon weg). Mit Limit scheitert nur der eine Aufruf, mit einer lesbaren
+ * Fehlermeldung, und der Rest laeuft weiter.
+ */
+const GEMINI_ANFRAGE_LIMIT_MS = 110_000;
+
 export function client() {
-  return new GoogleGenAI({ apiKey: env.geminiApiKey });
+  return new GoogleGenAI({
+    apiKey: env.geminiApiKey,
+    httpOptions: { timeout: GEMINI_ANFRAGE_LIMIT_MS },
+  });
 }
 
 /**

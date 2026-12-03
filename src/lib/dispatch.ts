@@ -3,7 +3,7 @@ import { prisma } from "./db";
 import { env } from "./env";
 import { logActivity } from "./activity";
 import { nextQueuedJobId } from "./pipeline";
-import { erlaubteTrackKeys } from "./trackClient";
+import { erlaubteTrackKeys, type Track } from "./trackClient";
 
 /**
  * Stösst die Verarbeitung eines Auftrags in einer eigenen Ausführung an.
@@ -65,8 +65,62 @@ export async function dispatchSoundRefresh(baseUrl: string): Promise<void> {
   await anstossen(`${baseUrl}/api/sounds/refresh`);
 }
 
+/** So oft wird ein Auftrag angestossen, bis er nachweislich uebernommen wurde. */
+const ANSTOSS_VERSUCHE = 3;
+/** So lange wird nach jedem Anstoss auf die Uebernahme gewartet. */
+const UEBERNAHME_WARTEN_MS = 12_000;
+const UEBERNAHME_TAKT_MS = 2_000;
+
+/**
+ * Hat die Ausfuehrung hinter dem Anstoss den Auftrag uebernommen?
+ *
+ * Sie traegt sich beim Start als "rendering" mit frischem Zeitstempel ein. Das
+ * ist der einzige Beweis, dass der Anstoss wirklich angekommen ist - die
+ * Antwort auf die Anfrage abzuwarten geht nicht, sie kommt erst nach dem
+ * Render. Fertig oder gescheitert zaehlt ebenfalls als uebernommen.
+ */
+async function wurdeUebernommen(jobId: string): Promise<boolean> {
+  const bis = Date.now() + UEBERNAHME_WARTEN_MS;
+  while (true) {
+    const job = await prisma.promoVideo.findUnique({
+      where: { id: jobId },
+      select: { status: true, claimedAt: true },
+    });
+    if (!job) return true; // nichts mehr anzustossen
+    if (job.status === "done" || job.status === "failed") return true;
+    if (
+      job.status === "rendering" &&
+      job.claimedAt &&
+      Date.now() - job.claimedAt.getTime() < RENDER_LEBT_MS
+    ) {
+      return true;
+    }
+    if (Date.now() >= bis) return false;
+    await new Promise((r) => setTimeout(r, UEBERNAHME_TAKT_MS));
+  }
+}
+
+/**
+ * Stoesst die Verarbeitung eines Auftrags an und prueft, dass sie wirklich
+ * begonnen hat; sonst wird erneut angestossen.
+ *
+ * Frueher wurde die Anfrage abgeschickt und vergessen. Ging sie verloren, blieb
+ * der Auftrag auf "wartet" stehen - ohne Eintrag im Protokoll, und erst ein
+ * Aufruf des Dashboards (oder ein externer Pinger) holte ihn wieder. Jetzt sieht
+ * der Aufrufer selbst nach, und scheitert es dreimal, steht das im Protokoll.
+ */
 export async function dispatchJob(jobId: string, baseUrl: string): Promise<void> {
-  await anstossen(`${baseUrl}/api/jobs/${jobId}/process`, jobId);
+  for (let versuch = 1; versuch <= ANSTOSS_VERSUCHE; versuch++) {
+    await anstossen(`${baseUrl}/api/jobs/${jobId}/process`, jobId);
+    if (await wurdeUebernommen(jobId).catch(() => true)) return;
+  }
+  const job = await prisma.promoVideo
+    .findUnique({ where: { id: jobId }, select: { track: true } })
+    .catch(() => null);
+  await logActivity(
+    `Auftrag wurde nach ${ANSTOSS_VERSUCHE} Anstoessen nicht uebernommen - er bleibt auf "wartet".`,
+    { level: "error", videoId: jobId, track: (job?.track as Track | undefined) ?? undefined },
+  ).catch(() => {});
 }
 
 /**
