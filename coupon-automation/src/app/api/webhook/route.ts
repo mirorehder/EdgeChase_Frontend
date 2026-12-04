@@ -99,6 +99,19 @@ export async function POST(request: NextRequest) {
   // Geteilte Reels (Interaktions-Kampagne): Nachrichten mit Anhang aber ohne Text.
   const geteilteReels = geteilteReelsAusPayload(payload);
 
+  console.log("Webhook empfangen", {
+    kommentare: kommentare.length,
+    nachrichten: nachrichten.length,
+    geteilteReels: geteilteReels.length,
+  });
+  if (kommentare.length + nachrichten.length + geteilteReels.length === 0) {
+    // Nur die Form, keine Inhalte: Textwerte werden ausser bei "type" ausgeblendet.
+    const form = JSON.stringify(payload, (schluessel, wert) =>
+      typeof wert === "string" && schluessel !== "type" ? "…" : wert,
+    );
+    console.log("Webhook ohne erkanntes Ereignis", form.slice(0, 1500));
+  }
+
   let neu = 0;
   if (kommentare.length > 0) {
     try {
@@ -112,11 +125,13 @@ export async function POST(request: NextRequest) {
     if (neu > 0) await stosseVerarbeitungAn(request);
   }
 
-  // Geteilte Reels werden der Interaktions-Kampagne übergeben. Fehler werden
-  // geschluckt, damit Meta nicht erneut zustellt und einen Duplikat-Eintrag
-  // erzeugt - die Doppelsperre in verarbeiteInteraktionDm fängt Wiederholungen ab.
+  // Geteilte Reels werden der Interaktions-Kampagne übergeben. Es wird auf das
+  // Ergebnis gewartet: nach der Antwort friert die Funktion ein, eine
+  // losgelassene Verarbeitung würde mittendrin abgebrochen. Fehler werden
+  // geschluckt, damit Meta nicht erneut zustellt - die Doppelsperre in
+  // verarbeiteInteraktionDm fängt Wiederholungen ab.
   for (const reel of geteilteReels) {
-    verarbeiteInteraktionDm(reel).catch((err) => {
+    await verarbeiteInteraktionDm(reel).catch((err) => {
       console.error("Fehler beim Verarbeiten eines geteilten Reels", err);
     });
   }
