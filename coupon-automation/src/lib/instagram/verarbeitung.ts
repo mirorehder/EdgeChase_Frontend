@@ -4,9 +4,8 @@ import { sendePush } from "../push";
 import { erstelleGutschein } from "../wix/coupons";
 import { formuliereAntwort, formuliereOptin } from "./antwort";
 import { antworteAufKommentar, ladeMedia, sendePrivateAntwort, type WebhookKommentar } from "./graph";
-import { istAktionsReel, leseNameAusHandle, leseNameAusText, spracheAusCaption } from "./namen";
+import { leseNameAusHandle, leseNameAusText, spracheAusCaption } from "./namen";
 import { istEchterName } from "./namenspruefung";
-import { analysiereVideo } from "./videoanalyse";
 
 /**
  * Der Ablauf für einen einzelnen Kommentar: Gutschein anlegen, DM schicken,
@@ -102,32 +101,26 @@ async function medienInfo(mediaId: string) {
     return bekannt;
   }
 
-  const { caption, permalink, videoUrl, mediaType } = await ladeMedia(mediaId);
+  const { caption, permalink } = await ladeMedia(mediaId);
 
-  // Beim ersten Auftauchen: Video-Analyse mit Gemini, Text-Erkennung als
-  // Fallback. Bei einer späteren Auffrischung nicht mehr neu klassifizieren -
-  // Reels sind unveränderlich, die Klassifikation bliebe dieselbe und würde
-  // nur die Kosten unnötig verdoppeln.
+  // Ob ein Reel zu einer Kampagne gehoert, entscheidet allein die Anmeldung
+  // ueber die Media-ID: der Content-Generator meldet jedes Reel, das er postet,
+  // direkt nach dem Posten an (/api/promo-media bzw. /api/interaktion-media),
+  // und im Dashboard laesst sich ein Reel von Hand umschalten. Die Caption oder
+  // das Video werden NICHT mehr nach Stichworten durchsucht - das war fehler-
+  // anfaellig (ein Reel ohne das erwartete Wort fiel durch) und kostete bei
+  // jedem neuen Reel einen Gemini-Aufruf.
+  //
+  // Ein Reel, das hier zum ersten Mal auftaucht, ist also "nicht angemeldet".
+  // Kommt die Anmeldung kurz danach (Wettlauf mit dem ersten Kommentar), holt
+  // /api/promo-media die uebersprungenen Kommentare automatisch nach.
   const istErstAnalyse = bekannt === null;
   let istAktion = bekannt?.istAktion ?? false;
   let analyseHinweis = bekannt?.analyseHinweis ?? null;
 
   if (istErstAnalyse) {
-    const videoAntwort =
-      videoUrl && (mediaType === "VIDEO" || mediaType === "REELS")
-        ? await analysiereVideo(videoUrl, caption)
-        : null;
-
-    if (videoAntwort) {
-      istAktion = videoAntwort.istPromo;
-      analyseHinweis = `Video-Analyse: ${videoAntwort.begruendung}`;
-    } else {
-      // Fallback auf die Regex - wenn Gemini nichts liefert oder wir gar kein
-      // Video haben (Bild-Post, Karussell), soll die Klassifikation trotzdem
-      // stehen und lieber zu streng als gar nicht.
-      istAktion = istAktionsReel(caption);
-      analyseHinweis = "Text-Erkennung (Video nicht analysierbar)";
-    }
+    istAktion = false;
+    analyseHinweis = "Nicht angemeldet: kein Kampagnen-Reel (Anmeldung per Media-ID).";
   }
 
   // "ueberschreibung" und "istAktion"/"analyseHinweis" bewusst getrennt von
@@ -149,7 +142,7 @@ async function medienInfo(mediaId: string) {
   // gab vor diesem Aufruf keine Zeile - also gerade angelegt.
   if (istErstAnalyse) {
     const kopfzeile = caption.split("\n")[0].slice(0, 80).trim() || "(ohne Text)";
-    const status = istAktion ? "als Promo-Reel erkannt" : "nicht als Promo-Reel erkannt";
+    const status = istAktion ? "als Promo-Reel angemeldet" : "nicht angemeldet (keine Kampagne)";
     // Bewusst awaiten: auf Vercel wird eine Serverless-Funktion nach der
     // Antwort abgeschnitten - ein fire-and-forget würde den Push je nach
     // Timing killen. Fehler werden abgefangen, damit ein Push-Ausfall die

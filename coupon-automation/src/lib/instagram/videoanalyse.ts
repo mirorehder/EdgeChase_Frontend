@@ -21,7 +21,7 @@ import { env } from "../env";
  * berechnet - Reels sind auf Instagram unveränderlich.
  */
 
-const MODELL = "gemini-3.1-flash";
+const MODELL = "gemini-3.1-flash-lite";
 const MAX_VIDEO_MB = 40;
 const ZEITGRENZE_MS = 90_000;
 const AKTIV_WARTEN_MS = 60_000;
