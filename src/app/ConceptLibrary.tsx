@@ -2,14 +2,21 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { trackBeschreibung, type Track } from "@/lib/trackClient";
+import { bewertungsart, trackBeschreibung, type Track } from "@/lib/trackClient";
 import { soundBeschriftung, soundEingabePruefen, istVerwendbar } from "@/lib/sound";
+import { PostWahl } from "./PostWahl";
 
 interface TextPhase {
   text: string;
   seconds: number;
   role: string;
   sceneHint: string;
+  // Fremdmaterial: übernimmt diese Phase einen Ausschnitt der Vorlage 1:1?
+  // Nur Anzeige/Weitergabe - im Editor unangetastet mitgeführt, damit ein
+  // Bearbeiten von Text oder Länge das Fenster nicht verliert.
+  useReference?: boolean;
+  refStartMs?: number;
+  refEndMs?: number;
 }
 
 interface Concept {
@@ -23,7 +30,15 @@ interface Concept {
   totalSeconds: number;
   secondsPerScene: number;
   theme: string | null;
+  postCaption: string | null;
+  // Nur Serien: nächste Zahl, läuft die Serie, Tag der letzten Erzeugung.
+  counterNext: number | null;
+  serieAktiv: boolean;
+  serieLastDay: string | null;
   notes: string | null;
+  // Behaltenes Referenzvideo (nur bei Fremdmaterial) und die Übersteuerung.
+  referenceVideoUrl: string | null;
+  foreignMode: string;
   soundUrl: string | null;
   soundAudioId: string | null;
   soundKind: string | null;
@@ -40,17 +55,45 @@ const MAX_PARTS = 80;
 
 export function ConceptLibrary({ track }: { track: Track }) {
   const router = useRouter();
+  const nachKrassheit = bewertungsart(track) === "krassheit";
+  // Coaching-Konzepte schreibt man selbst: kein Referenzvideo-Upload.
+  const mitReferenz = trackBeschreibung(track).referenzUpload;
+  // Coaching: die Instagram-Caption schreibt man pro Konzept selbst, nie die KI.
+  const eigeneCaption = trackBeschreibung(track).eigeneCaption;
+  // Serien mit Tageszähler: {n} im Text, Zahl steigt mit jedem Video.
+  const serie = trackBeschreibung(track).zaehler;
   const [concepts, setConcepts] = useState<Concept[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [note, setNote] = useState<string | null>(null);
   const [fehler, setFehler] = useState(false);
   const [auf, setAuf] = useState(false);
+  // Handversuch: nach dem Erstellen gleich posten? Serien posten sonst immer, dort
+  // ist "ja" die Voreinstellung.
+  const [posten, setPosten] = useState(trackBeschreibung(track).sofortPosten);
   const [offenId, setOffenId] = useState<string | null>(null);
-  const [entwurf, setEntwurf] = useState<{ title: string; phases: TextPhase[] } | null>(null);
+  const [entwurf, setEntwurf] = useState<{
+    title: string;
+    phases: TextPhase[];
+    theme: string;
+    postCaption: string;
+    counterNext: string;
+  } | null>(null);
   const [soundId, setSoundId] = useState<string | null>(null);
   const [soundEntwurf, setSoundEntwurf] = useState("");
   const [soundFehler, setSoundFehler] = useState<string | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
+  // Vor der Videoauswahl: Sound-Link und die Angabe, ob der erste Teil des
+  // Videos 1:1 übernommen wird. Beides wird beim Upload mitgeschickt.
+  const [uploadOffen, setUploadOffen] = useState(false);
+  const [uploadSound, setUploadSound] = useState("");
+  const [uploadUebernahme, setUploadUebernahme] = useState(false);
+  // Neues Konzept von Hand (ohne Video).
+  const [neuOffen, setNeuOffen] = useState(false);
+  const [neuTitel, setNeuTitel] = useState("");
+  const [neuHook, setNeuHook] = useState("");
+  const [neuBeschreibung, setNeuBeschreibung] = useState("");
+  const [neuCaption, setNeuCaption] = useState("");
+  const [neuStart, setNeuStart] = useState("1");
 
   async function load() {
     const res = await fetch(`/api/concepts?track=${track}`, { cache: "no-store" });
@@ -97,6 +140,50 @@ export function ConceptLibrary({ track }: { track: Track }) {
     }
   }
 
+  async function neuesKonzept() {
+    const hookText = neuHook.trim();
+    // Ohne Text ist erlaubt (Videos ganz ohne eingeblendeten Text); nur Serien
+    // brauchen ihn wegen des Zaehlers {n}.
+    if (!hookText && serie) {
+      setFehler(true);
+      setNote("Eine Serie braucht einen Text mit dem Platzhalter {n}.");
+      return;
+    }
+    setBusy("neu");
+    setFehler(false);
+    setNote("Konzept wird angelegt …");
+    try {
+      const res = await fetch("/api/concepts", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          manual: true,
+          track,
+          title: neuTitel,
+          hookText,
+          description: neuBeschreibung,
+          ...(eigeneCaption ? { caption: neuCaption } : {}),
+          ...(serie ? { counterStart: Number(neuStart) || 1 } : {}),
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setNote(`Konzept „${data.title}" erstellt.`);
+      setNeuTitel("");
+      setNeuHook("");
+      setNeuBeschreibung("");
+      setNeuCaption("");
+      setNeuStart("1");
+      setNeuOffen(false);
+      await load();
+    } catch (err) {
+      setFehler(true);
+      setNote(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function upload(file: File) {
     setBusy("upload");
     setFehler(false);
@@ -131,12 +218,29 @@ export function ConceptLibrary({ track }: { track: Track }) {
       const res = await fetch("/api/concepts", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ uploadId, parts, mimeType: file.type, track }),
+        body: JSON.stringify({
+          uploadId,
+          parts,
+          mimeType: file.type,
+          track,
+          // Vor der Auswahl eingegeben:
+          soundUrl: uploadSound.trim() || undefined,
+          takeoverFirst: uploadUebernahme,
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
 
-      setNote(`Konzept „${data.title}" gespeichert.`);
+      setNote(
+        data.referenceVideoUrl
+          ? `Konzept „${data.title}" gespeichert - erster Teil wird aus der Vorlage übernommen.`
+          : `Konzept „${data.title}" gespeichert.`,
+      );
+      // Panel zurücksetzen, damit die Angaben nicht beim nächsten Upload
+      // versehentlich wieder gelten.
+      setUploadOffen(false);
+      setUploadSound("");
+      setUploadUebernahme(false);
       await load();
     } catch (err) {
       setFehler(true);
@@ -150,9 +254,11 @@ export function ConceptLibrary({ track }: { track: Track }) {
   async function verwenden(concept: Concept) {
     setBusy(concept.id);
     setFehler(false);
-    setNote(`Erzeuge Video nach „${concept.title}" …`);
+    setNote(serie ? `Tagesvideo „${concept.title}" wird angelegt …` : `Erzeuge Video nach „${concept.title}" …`);
     try {
-      const res = await fetch(`/api/concepts/${concept.id}/use`, { method: "POST" });
+      const res = await fetch(`/api/concepts/${concept.id}/use${posten ? "?posten=1" : ""}`, {
+        method: "POST",
+      });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
 
@@ -163,7 +269,14 @@ export function ConceptLibrary({ track }: { track: Track }) {
       const renderData = await render.json();
       setNote(
         renderData.status === "done"
-          ? "Fertig - das Video steht unten in der Liste."
+          ? serie
+            ? `Tag ${data.zahl} fertig` +
+              (posten
+                ? " - das Video wird jetzt gepostet. Das Ergebnis steht unter „Automatisch gepostet“."
+                : " - es wurde nur erstellt.")
+            : posten
+              ? "Fertig - das Video wird jetzt gepostet. Das Ergebnis steht unter „Automatisch gepostet“."
+              : "Fertig - das Video steht unten in der Liste."
           : `Render fehlgeschlagen: ${renderData.lastError ?? renderData.error}`,
       );
       router.refresh();
@@ -175,9 +288,49 @@ export function ConceptLibrary({ track }: { track: Track }) {
     }
   }
 
+  /** Serie pausieren/fortsetzen - der Zähler bleibt stehen. */
+  async function serieUmschalten(concept: Concept) {
+    setBusy(concept.id);
+    try {
+      await fetch(`/api/concepts/${concept.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ serieAktiv: !concept.serieAktiv }),
+      });
+      await load();
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function loeschen(id: string) {
     await fetch(`/api/concepts/${id}`, { method: "DELETE" });
     await load();
+  }
+
+  /**
+   * Setzt die Fremdmaterial-Übersteuerung eines Konzepts. Der Knopf ist da,
+   * falls die Analyse unsicher war: "auto" folgt ihr, "an" bestätigt das
+   * Übernehmen, "aus" verbietet es (dann nur eigene Clips).
+   */
+  async function fremdmaterialSetzen(concept: Concept, modus: string) {
+    setBusy(`fremd-${concept.id}`);
+    setFehler(false);
+    try {
+      const res = await fetch(`/api/concepts/${concept.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ foreignMode: modus }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      await load();
+    } catch (err) {
+      setFehler(true);
+      setNote(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
   }
 
   function oeffnen(concept: Concept) {
@@ -192,6 +345,9 @@ export function ConceptLibrary({ track }: { track: Track }) {
       phases: concept.textPhases?.length
         ? concept.textPhases.map((p) => ({ ...p }))
         : [{ text: concept.hookText, seconds: concept.totalSeconds, role: "plain", sceneHint: "" }],
+      theme: concept.theme ?? "",
+      postCaption: concept.postCaption ?? "",
+      counterNext: String(concept.counterNext ?? 1),
     });
   }
 
@@ -211,7 +367,13 @@ export function ConceptLibrary({ track }: { track: Track }) {
       const res = await fetch(`/api/concepts/${id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ title: entwurf.title, textPhases: entwurf.phases }),
+        body: JSON.stringify({
+          title: entwurf.title,
+          textPhases: entwurf.phases,
+          theme: entwurf.theme,
+          ...(eigeneCaption ? { postCaption: entwurf.postCaption } : {}),
+          ...(serie ? { counterNext: Number(entwurf.counterNext) || 1 } : {}),
+        }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
@@ -239,16 +401,166 @@ export function ConceptLibrary({ track }: { track: Track }) {
             <span className="ordner-zahl">{concepts.length}</span>
           </button>
         </h2>
-        <button
-          className="secondary"
-          onClick={() => fileRef.current?.click()}
-          disabled={busy !== null}
-        >
-          {busy === "upload" ? "Wird verarbeitet …" : "Referenzvideo hochladen"}
-        </button>
+        <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+          <button
+            className="secondary"
+            onClick={() => {
+              setNeuOffen(!neuOffen);
+              setNote(null);
+              setFehler(false);
+            }}
+            disabled={busy !== null}
+          >
+            {neuOffen ? "Abbrechen" : "Neues Konzept"}
+          </button>
+          {mitReferenz && <button
+            className="secondary"
+            onClick={() => {
+              setUploadOffen(!uploadOffen);
+              setNote(null);
+              setFehler(false);
+            }}
+            disabled={busy !== null}
+          >
+            {busy === "upload"
+              ? "Wird verarbeitet …"
+              : uploadOffen
+                ? "Abbrechen"
+                : "Referenzvideo hochladen"}
+          </button>}
+        </div>
       </div>
 
-      {auf && (
+      {mitReferenz && uploadOffen && (
+        <div className="clip-editor">
+          <label>
+            Instagram-Sound (Link, optional)
+            <input
+              value={uploadSound}
+              placeholder="https://www.instagram.com/reels/audio/2243706922800068/"
+              onChange={(e) => setUploadSound(e.target.value)}
+            />
+            <span className="clip-meta">
+              Gleich hier eingeben, dann hängt der Sound schon am Konzept. Kann man später über den
+              Sound-Knopf ändern.
+            </span>
+          </label>
+
+          {track !== "promo" && (
+            <label className="schalter" style={{ alignItems: "flex-start" }}>
+              <input
+                type="checkbox"
+                checked={uploadUebernahme}
+                onChange={(e) => setUploadUebernahme(e.target.checked)}
+                style={{ marginTop: 3 }}
+              />
+              <span style={{ display: "flex", flexDirection: "column", gap: 4 }}>
+                Der erste Teil des Videos wird 1:1 aus der Vorlage übernommen (Fremdmaterial)
+                <span className="clip-meta">
+                  Für Memes/Vorlagen-Ausschnitte, die genau so im Video erscheinen sollen. Das Tool
+                  bestimmt selbst, bis wohin dieser erste Teil geht, und ab dort kommen deine eigenen
+                  Clips. Das kurze Referenzvideo wird dafür behalten.
+                </span>
+              </span>
+            </label>
+          )}
+
+          <div className="actions" style={{ marginBottom: 0 }}>
+            <button onClick={() => fileRef.current?.click()} disabled={busy !== null}>
+              {busy === "upload" ? "Wird verarbeitet …" : "Video auswählen"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {neuOffen && (
+        <div className="clip-editor">
+          <label>
+            Bezeichnung (optional)
+            <input
+              value={neuTitel}
+              placeholder="z.B. Rabatt-Aufruf Herbst"
+              onChange={(e) => setNeuTitel(e.target.value)}
+            />
+          </label>
+          <label>
+            {serie
+              ? "Hook-Text mit Platzhalter {n} - dort steht jeden Tag die nächste Zahl"
+              : "Hook-Text - der Text, der im Video steht (leer lassen, wenn im Video gar kein Text steht)"}
+            <textarea
+              rows={4}
+              value={neuHook}
+              placeholder={serie ? "Day {n} of posting until Red Bull contacts me" : "Zeilenumbrüche werden ins Video übernommen"}
+              onChange={(e) => setNeuHook(e.target.value)}
+            />
+          </label>
+          <label>
+            Kurze Beschreibung (Regie - worauf es bei der Clipauswahl ankommt)
+            <textarea
+              rows={2}
+              value={neuBeschreibung}
+              placeholder={
+                nachKrassheit
+                  ? "z.B. möglichst Fails, hohe Sprünge"
+                  : "z.B. Oberteile gut sichtbar, Bewegung, Nahaufnahmen"
+              }
+              onChange={(e) => setNeuBeschreibung(e.target.value)}
+            />
+            <span className="clip-meta">
+              Steuert die Clipwahl, steht nicht im Bild. Länge und Anzahl bekommen Vorgaben, die du
+              danach am Konzept ändern kannst.
+              {nachKrassheit &&
+                " Gewählt wird immer aus deinem eigenen Material (Parkour, Saltos, Stunts, Fails): " +
+                  "steht hier eine andere Sportart, werden daraus automatisch Parkour-Clips."}
+            </span>
+          </label>
+          {serie && (
+            <label>
+              Startzahl
+              <input
+                type="number"
+                min={1}
+                value={neuStart}
+                onChange={(e) => setNeuStart(e.target.value)}
+              />
+              <span className="clip-meta">
+                Das erste Video bekommt diese Zahl, jedes weitere am Folgetag eine mehr. Jedes
+                Konzept ist eine eigene Serie mit eigenem Zähler.
+              </span>
+            </label>
+          )}
+
+          {eigeneCaption && (
+            <label>
+              Caption (Instagram-Bildunterschrift)
+              <textarea
+                rows={3}
+                value={neuCaption}
+                placeholder={serie ? "z.B. Day {n} - bleibt dran! (auch {n} möglich)" : "z.B. Willst du das lernen? Schick mir eine DM!"}
+                onChange={(e) => setNeuCaption(e.target.value)}
+              />
+              <span className="clip-meta">
+                Wird genau so gepostet (plus Hashtags der Sparte), nichts davon schreibt die KI.
+                Leer = der Hook-Text wird als Caption genommen.
+              </span>
+            </label>
+          )}
+          <div className="actions" style={{ marginBottom: 0 }}>
+            <button onClick={neuesKonzept} disabled={busy !== null || !neuHook.trim()}>
+              {busy === "neu" ? "Legt an …" : "Konzept erstellen"}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {auf && !mitReferenz && (
+        <p className="chat-hint">
+          Konzepte schreibst du selbst: der Text, der im Video steht, und eine kurze Regie, welche
+          Art Clips gewählt werden soll.
+        </p>
+      )}
+
+      {auf && mitReferenz && (
         <p className="chat-hint">
           {trackBeschreibung(track).nachKonzept
             ? "Ein Referenz-Reel hochladen — daraus werden Text, Textgestaltung, Anzahl Einstellungen und Länge übernommen. Der Text des Konzepts ist der Text des Edits. Das hochgeladene Video selbst wird nach der Auswertung wieder gelöscht."
@@ -276,7 +588,9 @@ export function ConceptLibrary({ track }: { track: Track }) {
 
       {!auf ? null : concepts.length === 0 ? (
         <p className="empty-state">
-          {trackBeschreibung(track).nachKonzept
+          {!mitReferenz
+            ? "Noch kein Konzept. Ohne Konzept gibt es keinen Text für das Video - lege mit „Neues Konzept“ eines an."
+            : trackBeschreibung(track).nachKonzept
             ? "Noch kein Konzept. Ohne Konzept gibt es keinen Text für den Edit - lade ein Referenz-Reel hoch."
             : "Noch keine Konzepte. Lade ein Video hoch oder schick eins per Kurzbefehl vom Handy."}
         </p>
@@ -292,8 +606,25 @@ export function ConceptLibrary({ track }: { track: Track }) {
                 <span className="clip-meta">
                   {concept.clipCount} Einstellungen · {concept.totalSeconds}s gesamt ·{" "}
                   {concept.secondsPerScene}s je Szene
-                  {concept.theme ? ` · ${concept.theme}` : ""}
                 </span>
+                {concept.theme && (
+                  <span className="clip-meta">Regie: {concept.theme}</span>
+                )}
+                {eigeneCaption && (
+                  <span className="clip-meta">
+                    Caption: {concept.postCaption || "(leer - der Hook-Text wird verwendet)"}
+                  </span>
+                )}
+                {serie && concept.counterNext !== null && (
+                  <span
+                    className="clip-meta"
+                    style={{ color: concept.serieAktiv ? "var(--ok)" : undefined }}
+                  >
+                    {concept.serieAktiv ? "Läuft" : "Pausiert"} · nächste Zahl:{" "}
+                    <strong>{concept.counterNext}</strong>
+                    {concept.serieLastDay ? ` · letztes Video am ${concept.serieLastDay}` : ""}
+                  </span>
+                )}
                 {/* Mehrere Textphasen nacheinander: erst der Aufbau, dann die
                     Pointe. Erst die Abfolge ergibt bei solchen Videos den
                     Sinn, deshalb stehen sie einzeln da und nicht als ein
@@ -310,6 +641,7 @@ export function ConceptLibrary({ track }: { track: Track }) {
                               : `Text ${i + 1}`}
                           {" · "}
                           {phase.seconds}s
+                          {phase.useReference && " · aus Vorlage"}
                         </span>
                         <span className="clip-desc" style={{ whiteSpace: "pre-wrap" }}>
                           {phase.text}
@@ -327,21 +659,77 @@ export function ConceptLibrary({ track }: { track: Track }) {
                 )}
                 {concept.notes && <span className="clip-meta">{concept.notes}</span>}
 
+                {/* Fremdmaterial: nur wenn beim Hochladen ein Übernahme-
+                    Ausschnitt erkannt und das Referenzvideo behalten wurde.
+                    Der Schalter ist für den Fall, dass die Analyse unsicher
+                    war - man kann das Übernehmen bestätigen oder verbieten. */}
+                {concept.referenceVideoUrl && (
+                  <div className="fremdmaterial">
+                    <span className="clip-meta">
+                      Übernimmt einen Ausschnitt der Vorlage 1:1. Fremdmaterial:
+                    </span>
+                    <div className="tag-chips" style={{ marginTop: 4 }}>
+                      {[
+                        { wert: "auto", text: "Automatisch" },
+                        { wert: "an", text: "An" },
+                        { wert: "aus", text: "Aus" },
+                      ].map((opt) => {
+                        const aktiv = (concept.foreignMode || "auto") === opt.wert;
+                        return (
+                          <button
+                            key={opt.wert}
+                            type="button"
+                            className={aktiv ? "tag-chip wahl an" : "tag-chip wahl"}
+                            aria-pressed={aktiv}
+                            onClick={() => fremdmaterialSetzen(concept, opt.wert)}
+                            disabled={busy !== null || aktiv}
+                          >
+                            {opt.text}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
                 {/* Der Sound steht auch zugeklappt da: ob ein Edit seinen
                     eigenen Sound bekommt oder den Trend-Sound, ist beim
                     Ueberfliegen der Liste die wichtigere Information als der
                     Link selbst. */}
                 <span
                   className="clip-meta"
-                  style={{ color: istVerwendbar(concept) ? "var(--ok)" : undefined }}
+                  style={{
+                    // Rot nur fuer den einen Fall, der etwas verlangt: die
+                    // hinterlegte ID kennt Instagram nicht mehr. Alles andere
+                    // ist ein Zustand, kein Fehler.
+                    color: concept.soundStatus === "unauffindbar"
+                      ? "var(--err)"
+                      : istVerwendbar(concept)
+                        ? "var(--ok)"
+                        : undefined,
+                  }}
                 >
                   Sound: {soundBeschriftung(concept)}
                 </span>
 
                 <div className="actions" style={{ marginTop: 8, marginBottom: 0 }}>
+                  <PostWahl wert={posten} setzen={setPosten} disabled={busy !== null} />
                   <button onClick={() => verwenden(concept)} disabled={busy !== null}>
-                    {trackBeschreibung(track).nachKonzept ? "Edit nach diesem Konzept" : "Video nach diesem Konzept"}
+                    {serie
+                      ? "Heutiges Video jetzt erzeugen"
+                      : trackBeschreibung(track).nachKonzept
+                        ? "Edit nach diesem Konzept"
+                        : "Video nach diesem Konzept"}
                   </button>
+                  {serie && (
+                    <button
+                      className="secondary"
+                      onClick={() => serieUmschalten(concept)}
+                      disabled={busy !== null}
+                    >
+                      {concept.serieAktiv ? "Serie pausieren" : "Serie fortsetzen"}
+                    </button>
+                  )}
                   <button
                     className="secondary"
                     onClick={() => oeffnen(concept)}
@@ -441,6 +829,56 @@ export function ConceptLibrary({ track }: { track: Track }) {
                         onChange={(e) => setEntwurf({ ...entwurf, title: e.target.value })}
                       />
                     </label>
+
+                    <label>
+                      Regieanweisung - worauf es bei der Clipauswahl ankommt
+                      <textarea
+                        rows={2}
+                        value={entwurf.theme}
+                        placeholder={
+                          nachKrassheit
+                            ? "z.B. möglichst Fails, hohe Sprünge, viel Risiko"
+                            : "z.B. Oberteile gut sichtbar, Bewegung, Nahaufnahmen"
+                        }
+                        onChange={(e) => setEntwurf({ ...entwurf, theme: e.target.value })}
+                      />
+                      <span className="clip-meta">
+                        Steuert, welche Clips gewählt werden - steht nicht im Bild. Leer lassen,
+                        wenn egal. Leeren und speichern entfernt die Anweisung.
+                      </span>
+                    </label>
+
+                    {serie && (
+                      <label>
+                        Nächste Zahl
+                        <input
+                          type="number"
+                          min={1}
+                          value={entwurf.counterNext}
+                          onChange={(e) => setEntwurf({ ...entwurf, counterNext: e.target.value })}
+                        />
+                        <span className="clip-meta">
+                          Die Zahl, die das nächste Video bekommt. Hier korrigierst du den Zähler,
+                          falls etwas dazwischenkam. Der Text braucht den Platzhalter {"{n}"}.
+                        </span>
+                      </label>
+                    )}
+
+                    {eigeneCaption && (
+                      <label>
+                        Caption (Instagram-Bildunterschrift)
+                        <textarea
+                          rows={3}
+                          value={entwurf.postCaption}
+                          placeholder="z.B. Willst du das lernen? Schick mir eine DM!"
+                          onChange={(e) => setEntwurf({ ...entwurf, postCaption: e.target.value })}
+                        />
+                        <span className="clip-meta">
+                          Wird genau so gepostet (plus Hashtags der Sparte), nichts davon schreibt
+                          die KI. Leer = der Hook-Text wird als Caption genommen.
+                        </span>
+                      </label>
+                    )}
 
                     {entwurf.phases.map((phase, i) => (
                       <div key={i} className="phase-editor">

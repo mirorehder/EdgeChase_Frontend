@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { TRACK_LISTE, type Track } from "@/lib/trackClient";
+import { TRACK_LISTE, type Track, type TrackBeschreibung } from "@/lib/trackClient";
 
 /**
  * Umschalter zwischen den Sparten.
@@ -25,8 +25,18 @@ import { TRACK_LISTE, type Track } from "@/lib/trackClient";
  * Es ist bewusst dieselbe Auswahl in einem gemeinsamen Zustand und nicht
  * zweimal dieselbe Sache: gezeigt wird je nach Breite immer nur eine davon.
  */
-export function Sparten({ inhalte }: { inhalte: Record<Track, ReactNode> }) {
-  const [aktiv, setAktiv] = useState<Track>("promo");
+export function Sparten({
+  inhalte,
+  // Die Sparten dieses Deployments. Ohne Angabe alle (unveränderte
+  // Voreinstellung) - so bleibt die Komponente abwärtskompatibel.
+  tracks = TRACK_LISTE,
+}: {
+  inhalte: Record<Track, ReactNode>;
+  tracks?: readonly TrackBeschreibung[];
+}) {
+  // Nur eine Sparte? Dann gibt es nichts umzuschalten; trotzdem sauber die
+  // erste (einzige) als aktiv. Fällt die Liste leer aus, auf "promo" zurück.
+  const [aktiv, setAktiv] = useState<Track>(tracks[0]?.key ?? "promo");
 
   // Beim Umschalten nach oben - sonst steht man in der neuen Sparte mitten im
   // Inhalt, auf der Scrollhöhe der alten.
@@ -46,7 +56,7 @@ export function Sparten({ inhalte }: { inhalte: Record<Track, ReactNode> }) {
   return (
     <>
       <nav className="sparten" role="tablist" aria-label="Sparte">
-        {TRACK_LISTE.map((sparte) => (
+        {tracks.map((sparte) => (
           <button
             key={sparte.key}
             role="tab"
@@ -60,10 +70,21 @@ export function Sparten({ inhalte }: { inhalte: Record<Track, ReactNode> }) {
         ))}
       </nav>
 
-      <div className={`sparte-inhalt sparte-inhalt-${aktiv}`}>{inhalte[aktiv]}</div>
+      {/*
+        key={aktiv}: sonst behaelt React den lokalen State der
+        Kind-Komponenten beim Sparten-Wechsel bei. Das DOM enthaelt zwar immer
+        nur eine Sparte, aber an derselben Position stehen jeweils Komponenten
+        desselben Typs (PostAutomatik, ConceptLibrary, ...) - React verwendet
+        sie wieder. Ein useState, das mit einem Server-Prop initialisiert war,
+        bleibt dann beim alten Wert der zuletzt geoeffneten Sparte, und der
+        Nutzer sieht in allen vier Sparten denselben Stand statt ihres eigenen.
+      */}
+      <div key={aktiv} className={`sparte-inhalt sparte-inhalt-${aktiv}`}>
+        {inhalte[aktiv]}
+      </div>
 
       <nav className="tableiste" role="tablist" aria-label="Sparte">
-        {TRACK_LISTE.map((sparte) => (
+        {tracks.map((sparte) => (
           <button
             key={sparte.key}
             role="tab"
@@ -120,6 +141,29 @@ function SpartenZeichen({ track }: { track: Track }) {
         <svg {...gemeinsam} className="tab-zeichen">
           <circle cx="12" cy="13.5" r="7.5" />
           <path d="M12 13.5V9.8M9.6 2.5h4.8M12 2.5v3.5" />
+        </svg>
+      );
+    // Coaching: Sprechblase - der Aufruf, eine DM zu schicken.
+    case "coaching":
+      return (
+        <svg {...gemeinsam} className="tab-zeichen">
+          <path d="M4 5.5h16v10.5H10.5L6 20v-4H4z" />
+        </svg>
+      );
+    // Serie: Kalenderblatt mit Zähler.
+    case "serie":
+      return (
+        <svg {...gemeinsam} className="tab-zeichen">
+          <rect x="3.5" y="5" width="17" height="15" rx="2.5" />
+          <path d="M3.5 10h17M8 3v4M16 3v4M10.5 13.5 12.5 12v5" />
+        </svg>
+      );
+    // Interaktion: Sprechblase mit Herz.
+    case "interaktion":
+      return (
+        <svg {...gemeinsam} className="tab-zeichen">
+          <path d="M4 5.5h16v10.5H10.5L6 20v-4H4z" />
+          <path d="M12 12.6s-3-1.7-3-3.6a1.7 1.7 0 0 1 3-1.1 1.7 1.7 0 0 1 3 1.1c0 1.9-3 3.6-3 3.6z" />
         </svg>
       );
     // Kleidung: T-Shirt.

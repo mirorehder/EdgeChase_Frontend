@@ -1,6 +1,10 @@
 import { prisma } from "@/lib/db";
-import { CURRENT_ANALYSIS_VERSION, type ComposedScene } from "@/lib/pipeline";
-import { TRACK_LISTE, bewertungsart, type Track } from "@/lib/trackClient";
+import {
+  CURRENT_ANALYSIS_VERSION,
+  MIN_USABLE_ANALYSIS_VERSION,
+  type ComposedScene,
+} from "@/lib/pipeline";
+import { bewertungsart, clipSparte, erlaubteTrackListe, type Track } from "@/lib/trackClient";
 import { TriggerButtons } from "./TriggerButtons";
 import { LiveActivity } from "./LiveActivity";
 import { VideoChat } from "./VideoChat";
@@ -10,6 +14,23 @@ import { ConceptLibrary } from "./ConceptLibrary";
 import { ViralSchedule } from "./ViralSchedule";
 import { Sparten } from "./Sparten";
 import { VideoGruppen, type VideoZeile } from "./VideoGruppen";
+import { ausgabeOrdnerDerSparte, type AusgabeOrdnerStand } from "@/lib/ausgabeOrdner";
+import {
+  getPostZeitplan,
+  postHistorie,
+  letzteLaeufe,
+  type PostZeitplanStand,
+} from "@/lib/postAuto";
+import { PostAutomatik } from "./PostAutomatik";
+import {
+  PostHistorie,
+  type PostHistorieEintrag,
+  type PostLaufEintrag,
+} from "./PostHistorie";
+import { SoundBibliothekStatus } from "./SoundBibliothekStatus";
+import { SoundBibliothekListe, type SoundZeile } from "./SoundBibliothekListe";
+import { bibliotheksStand } from "@/lib/soundBibliothek";
+import { chFormatZeitstempel } from "@/lib/zeit";
 
 export const dynamic = "force-dynamic";
 
@@ -19,22 +40,36 @@ interface TrackData {
   total: number;
   analyzed: number;
   usable: number;
+  ausgabeOrdner: { scheduled: AusgabeOrdnerStand | null; manual: AusgabeOrdnerStand | null };
+  postZeitplan: PostZeitplanStand;
+  postHistorie: PostHistorieEintrag[];
+  postLaeufe: PostLaufEintrag[];
 }
 
 /** Alles, was eine Sparte für ihre Ansicht braucht - streng auf sie begrenzt. */
 async function ladeSparte(track: Track): Promise<TrackData> {
+  // Die Clip-Bibliothek der Sparte - bei den Interaktions-Reels die der Promo-Sparte.
+  const clipTrack = clipSparte(track);
   const usableWhere =
     bewertungsart(track) === "krassheit"
-      ? { track, analysisVersion: CURRENT_ANALYSIS_VERSION, stuntScore: { gte: 0.25 } }
-      : { track, analysisVersion: CURRENT_ANALYSIS_VERSION, apparelScore: { gte: 0.5 } };
+      // Verwendbar heisst nicht "auf aktuellem Stand": nach einem Hochzaehlen
+      // der Analyse-Version sind alle Clips veraltet, aber weiterhin
+      // brauchbar. Die Zahl darunter zeigt den Stand der Neuanalyse.
+      ? { track: clipTrack, analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION }, stuntScore: { gte: 0.25 } }
+      : { track: clipTrack, analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION }, apparelScore: { gte: 0.5 } };
 
-  const [jobs, total, analyzed, usable, clips] = await Promise.all([
-    prisma.promoVideo.findMany({ where: { track }, orderBy: { createdAt: "desc" }, take: 50 }),
-    prisma.clip.count({ where: { track } }),
-    prisma.clip.count({ where: { track, analysisVersion: CURRENT_ANALYSIS_VERSION } }),
-    prisma.clip.count({ where: usableWhere }),
-    prisma.clip.findMany({ where: { track }, select: { id: true, name: true } }),
-  ]);
+  const [jobs, total, analyzed, usable, clips, ausgabeOrdner, postZeitplan, historie, laeufe] =
+    await Promise.all([
+      prisma.promoVideo.findMany({ where: { track }, orderBy: { createdAt: "desc" }, take: 50 }),
+      prisma.clip.count({ where: { track: clipTrack } }),
+      prisma.clip.count({ where: { track: clipTrack, analysisVersion: CURRENT_ANALYSIS_VERSION } }),
+      prisma.clip.count({ where: usableWhere }),
+      prisma.clip.findMany({ where: { track: clipTrack }, select: { id: true, name: true } }),
+      ausgabeOrdnerDerSparte(track),
+      getPostZeitplan(track),
+      postHistorie(track),
+      letzteLaeufe(track),
+    ]);
 
   const clipNameById = new Map(clips.map((c) => [c.id, c.name]));
 
@@ -53,10 +88,39 @@ async function ladeSparte(track: Track): Promise<TrackData> {
     driveUrl: job.driveUrl,
     driveFileName: job.driveFileName,
     lastError: job.lastError,
+    // Für den Post-Knopf am Video: ob schon gepostet und ob eine öffentliche
+    // Kopie existiert (ohne die kann Instagram das Video nicht laden).
+    postedAt: job.postedAt ? job.postedAt.toISOString() : null,
+    postedMediaId: job.postedMediaId,
+    postError: job.postError,
+    hasPublicCopy: !!job.publicUrl,
+    autoPost: job.autoPost,
+    altbestand: job.altbestand,
     scenes: (job.scenes as unknown as ComposedScene[]).map((s) => ({
       clipName: clipNameById.get(s.clipId) ?? "(gelöscht)",
       seconds: s.seconds,
     })),
+  }));
+
+  // Alles auf einfache, serialisierbare Werte herunterbrechen und die Zeiten
+  // schon hier in Schweizer Zeit formatieren - die Anzeige ist eine
+  // Server-Komponente und bekommt fertige Zeichenketten.
+  const postHistorieEintraege: PostHistorieEintrag[] = historie.map((p) => ({
+    id: p.id,
+    zeit: p.postedAt ? chFormatZeitstempel(p.postedAt) : "",
+    titel: p.fileTitle || p.hookText.split("\n")[0] || "(ohne Titel)",
+    mediaId: p.postedMediaId,
+    sound: p.postSoundTitle || p.postSoundAudioId || p.soundTitle || p.soundAudioId || null,
+    herkunft: p.origin,
+    driveUrl: p.driveUrl,
+  }));
+
+  const postLaufEintraege: PostLaufEintrag[] = laeufe.map((l) => ({
+    id: l.id,
+    zeit: chFormatZeitstempel(l.at),
+    gepostet: l.gepostet,
+    grund: l.grund,
+    titel: l.videoTitel,
   }));
 
   return {
@@ -65,6 +129,10 @@ async function ladeSparte(track: Track): Promise<TrackData> {
     total,
     analyzed,
     usable,
+    ausgabeOrdner,
+    postZeitplan,
+    postHistorie: postHistorieEintraege,
+    postLaeufe: postLaufEintraege,
   };
 }
 
@@ -78,7 +146,7 @@ function Kennzahlen({ data, track }: { data: TrackData; track: Track }) {
       </div>
       <div className="stat-card">
         <div className="value">{data.analyzed}</div>
-        <div className="label">davon analysiert</div>
+        <div className="label">auf aktuellem Analysestand</div>
       </div>
       <div className="stat-card">
         <div className="value">{data.usable}</div>
@@ -106,22 +174,76 @@ const HINWEIS: Record<Track, string> = {
   sports:
     "Wie die Doc Meiro Reels aufgebaut, nur aus eigenen Quellordnern: die krassesten Momente, " +
     "geschnitten von Absprung bis Landung, Text aus einem Konzept.",
+  coaching:
+    "Videos, die Coaching-Anfragen bringen (z. B. „Willst du das lernen? Schick mir eine DM“). " +
+    "Clips und Quellordner kommen von Doc Meiro Reels - schon analysiert, nichts wird doppelt " +
+    "ausgewertet. Texte und Regie schreibst du selbst als Konzept. Beim Posten ist der Ort immer Basel.",
+  serie:
+    "Tägliche Serien mit Zähler, z. B. „Day {n} of posting until Red Bull contacts me“. Jedes " +
+    "Konzept ist eine Serie: der Text trägt {n}, und die Zahl steigt mit jedem Video um 1. Erzeugen " +
+    "und Posten ist hier ein einziger Ablauf - sobald das Video fertig gerendert ist, geht es raus.",
+  interaktion:
+    "Reels mit einem Aufruf zum Mitmachen: folgen, zwei Leute markieren, das Video schicken - dafür " +
+    "gibt es einen Rabattcode (25 %, einen Tag gültig). Die Clips kommen aus der Promo-Sparte (gleiches Material), der Text ist der Aufruf. " +
+    "Den Ablauf nach dem Posten (Video registrieren, Folgen prüfen, Code per DM) betreibt der Gutschein-Automat.",
   clothing:
     "Hier zählt, wie gut die Kleidung zu sehen ist - nicht der Trick. Geschnitten wird auf den " +
     "besten Ausschnitt jedes Clips, der Text stammt aus einem Konzept oder aus dem Dialog.",
 };
 
 export default async function DashboardPage() {
-  const sparten = await Promise.all(TRACK_LISTE.map((s) => ladeSparte(s.key)));
+  // Nur die Sparten dieses Deployments (GENERATOR_TRACKS) - so ist dieselbe
+  // Code-Basis z.B. als eigene Doc-Meiro-App betreibbar.
+  const spartenListe = erlaubteTrackListe();
+  const [sparten, soundStand] = await Promise.all([
+    Promise.all(spartenListe.map((s) => ladeSparte(s.key))),
+    bibliotheksStand().catch(() => null),
+  ]);
+  const soundRows = await prisma.soundBibliothek
+    .findMany({
+      orderBy: [{ status: "asc" }, { urteil: "asc" }, { druck: "desc" }],
+      take: 60,
+    })
+    .catch(() => []);
+  const verwendet = await prisma.promoVideo
+    .findMany({
+      where: { postedAt: { not: null }, postSoundAudioId: { in: soundRows.map((r) => r.audioId) } },
+      orderBy: { postedAt: "desc" },
+      select: { postSoundAudioId: true, postedAt: true },
+    })
+    .catch(() => []);
+  const zuletzt = new Map<string, string>();
+  for (const v of verwendet) {
+    if (v.postSoundAudioId && v.postedAt && !zuletzt.has(v.postSoundAudioId)) {
+      zuletzt.set(v.postSoundAudioId, chFormatZeitstempel(v.postedAt));
+    }
+  }
+  const soundZeilen: SoundZeile[] = soundRows.map((r) => ({
+    audioId: r.audioId,
+    titel: r.titel,
+    kuenstler: r.kuenstler,
+    sekunden: Math.round(r.dauerMs / 1000),
+    alterTage: r.alterTage,
+    status: r.status,
+    druck: r.druck,
+    startStaerke: r.startStaerke,
+    tauglich: r.tauglich,
+    saisonal: r.saisonal,
+    tags: r.vibeTags,
+    beschreibung: r.vibeBeschreibung,
+    zuletztGepostet: zuletzt.get(r.audioId) ?? null,
+    trendRang: r.trendRang,
+    urteil: r.urteil,
+    viralLied: r.viralLied,
+  }));
   const daten = Object.fromEntries(
-    TRACK_LISTE.map((s, i) => [s.key, sparten[i]]),
+    spartenListe.map((s, i) => [s.key, sparten[i]]),
   ) as Record<Track, TrackData>;
 
   const inhalte = Object.fromEntries(
-    TRACK_LISTE.map((sparte) => {
+    spartenListe.map((sparte) => {
       const track = sparte.key;
       const data = daten[track];
-
       return [
         track,
         <>
@@ -129,16 +251,44 @@ export default async function DashboardPage() {
           <p className="sparte-hinweis">{HINWEIS[track]}</p>
 
           <TriggerButtons track={track} />
-          {track === "promo" ? <DailySettings /> : <ViralSchedule track={track} />}
-          {/* Der Dialog arbeitet mit der Kleidungsbewertung - in den
-              Reels-Sparten entstehen Videos nach Konzept. */}
-          {bewertungsart(track) === "kleidung" && <VideoChat track={track} />}
+          {/* Erstellen und Posten sind ein Ablauf: die Posting-Einstellungen sind ein
+              Teil des Täglichen Laufs und stehen in dessen Abschnitt. */}
+          {track === "promo" ? (
+            <DailySettings
+              postEinstellungen={
+                <PostAutomatik track={track} stand={data.postZeitplan} />
+              }
+            />
+          ) : (
+            <ViralSchedule
+              track={track}
+              postEinstellungen={
+                <PostAutomatik track={track} stand={data.postZeitplan} />
+              }
+            />
+          )}
+          <PostHistorie
+            track={track}
+            posts={data.postHistorie}
+            laeufe={data.postLaeufe}
+          />
+          {/* In jeder Sparte, aber dahinter stecken zwei Wege: die
+              Kleider-Sparten waehlen die Clips schon im Dialog aus, die
+              Reels-Sparten erst beim Zusammenstellen. Was der Nutzer tippt,
+              sieht in beiden Faellen gleich aus. */}
+          <VideoChat track={track} />
           <LiveActivity track={track} />
           <ConceptLibrary track={track} />
-          <ClipLibrary track={track} />
+          {clipSparte(track) === track ? (
+            <ClipLibrary track={track} />
+          ) : (
+            <p className="sparte-hinweis">
+              Die Clips dieser Sparte kommen aus der Promo-Sparte (dasselbe Material, schon
+              abgeglichen und analysiert). Neue Ordner und Clips verwaltest du dort.
+            </p>
+          )}
 
-          <h2>Erzeugte Videos</h2>
-          <VideoGruppen zeilen={data.zeilen} track={track} />
+          <VideoGruppen zeilen={data.zeilen} track={track} ausgabeOrdner={data.ausgabeOrdner} />
         </>,
       ];
     }),
@@ -148,11 +298,14 @@ export default async function DashboardPage() {
     <main>
       <h1>EdgeChase Video-Werkstatt</h1>
       <p className="subtitle">
-        Vier getrennte Sparten - Werbevideos aus dem Shooting-Material und drei Reihen Reels, jede
-        mit eigenen Quellordnern, eigener Bibliothek und eigenem Zeitplan.
+        Getrennte Sparten - Werbevideos aus dem Shooting-Material und mehrere Reihen Reels, jede
+        mit eigenem Zeitplan und eigenen Konzepten.
       </p>
 
-      <Sparten inhalte={inhalte} />
+      {soundStand && <SoundBibliothekStatus stand={soundStand} />}
+      <SoundBibliothekListe sounds={soundZeilen} />
+
+      <Sparten inhalte={inhalte} tracks={spartenListe} />
     </main>
   );
 }

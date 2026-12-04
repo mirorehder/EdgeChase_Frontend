@@ -17,23 +17,40 @@ import {
   selectViralScenes,
   type ClipAnalysis,
   type ClipCandidate,
+  sichereEigenenTeil,
   type ConceptTextPhase,
   type VideoSpec,
   type ViralCandidate,
 } from "./gemini";
 import { renderPromoVideo } from "./render";
+
+/** Die EdgeChase-Sparten setzen den Text klein und dezent; Doc Meiro bleibt wie bisher. */
+export function textGroesseFuer(track: string | null | undefined): "normal" | "klein" {
+  return track === "promo" || track === "sports" || track === "clothing" || track === "interaktion"
+    ? "klein"
+    : "normal";
+}
 import {
   bucketFromServeUrl,
   isRenderStorageConfigured,
   mirrorClipFromFile,
+  mirrorForPost,
 } from "./renderStage";
 import { env } from "./env";
 import { hookTextToFileName } from "./filename";
 import { logActivity } from "./activity";
 import { beilageBauen, beilagenName } from "./sound";
-import { getDailySettings } from "./dailyConfig";
-import { getViralSchedule, viralOutputFolderId, viralTextStyle } from "./viralSchedule";
-import { bewertungsart, trackBeschreibung } from "./trackClient";
+import { getDailySettings, merkeRotation, waehleRotierend } from "./dailyConfig";
+import {
+  MAX_VIDEOS_PER_DAY,
+  getViralSchedule,
+  viralOutputFolderId,
+  viralTextStyle,
+} from "./viralSchedule";
+import { bewertungsart, trackBeschreibung, erlaubteTrackKeys, clipSparte } from "./trackClient";
+import { postenAktiv } from "./postAuto";
+import { trackFromValue } from "./trackParam";
+import { artAusHerkunft, ausgabeOrdnerId } from "./ausgabeOrdner";
 import {
   fillMissingFolderNames,
   folderDescriptions,
@@ -43,7 +60,23 @@ import {
 
 // Hochzählen, wenn sich Analyse-Felder oder der Analyse-Prompt ändern -
 // Clips mit älterer Version werten sich dann automatisch neu aus.
-export const CURRENT_ANALYSIS_VERSION = 1;
+export const CURRENT_ANALYSIS_VERSION = 3;
+
+/**
+ * Ab welcher Analyse-Version ein Clip WEITER VERWENDET werden darf.
+ *
+ * Getrennt von CURRENT_ANALYSIS_VERSION, und das ist keine Feinheit: der
+ * Kandidatenfilter verlangte bisher die aktuelle Version. Ein Hochzaehlen
+ * haette damit schlagartig jeden Clip als unbrauchbar gefuehrt - die
+ * Videoerzeugung haette stillgestanden, bis die Neuanalyse durch ist, und die
+ * laeuft ueber Tage.
+ *
+ * Jetzt sagt CURRENT, was neu vermessen werden MUSS, und MIN_USABLE, was
+ * verwendet werden DARF. Diese Zahl wird nur dann angehoben, wenn eine alte
+ * Analyse wirklich unbrauchbar geworden ist - dann steht der Stillstand
+ * bewusst da und nicht als Nebenwirkung.
+ */
+export const MIN_USABLE_ANALYSIS_VERSION = 1;
 
 // Begrenzt, wie viele Clips ein einzelner Lauf neu analysiert. Pro Clip fallen
 // Download aus Drive, Upload zu Gemini, dessen Verarbeitung und die Spiegelung
@@ -135,7 +168,7 @@ export async function syncClipLibrary(track: Track = "promo"): Promise<SyncResul
     if (gefunden && gefunden.rootFolderName !== wurzel.name) {
       await prisma.sourceFolder
         .update({
-          where: { driveFolderId: wurzel.driveFolderId },
+          where: { driveFolderId_track: { driveFolderId: wurzel.driveFolderId, track } },
           data: { name: gefunden.rootFolderName },
         })
         .catch(() => {
@@ -144,7 +177,9 @@ export async function syncClipLibrary(track: Track = "promo"): Promise<SyncResul
     }
   }
 
-  const existing = await prisma.clip.findMany({ select: { driveFileId: true } });
+  // Nur die Clips dieser Sparte: dieselbe Datei kann in einer anderen Sparte
+  // als eigener Clip stehen.
+  const existing = await prisma.clip.findMany({ where: { track }, select: { driveFileId: true } });
   const existingIds = new Set(existing.map((c) => c.driveFileId));
 
   const newFiles = driveFiles.filter((f) => !existingIds.has(f.id));
@@ -273,8 +308,11 @@ function analysisFields(analysis: ClipAnalysis) {
     description: analysis.description,
     apparelScore: analysis.apparelScore,
     stuntScore: analysis.stuntScore ?? null,
+    momentArt: analysis.momentArt ?? null,
+    momentDescription: analysis.momentDescription ?? null,
     highlightStartMs: analysis.highlightStartMs ?? null,
     highlightEndMs: analysis.highlightEndMs ?? null,
+    peakMs: analysis.peakMs ?? null,
     startMs: analysis.startMs,
     endMs: analysis.endMs,
     analysisVersion: CURRENT_ANALYSIS_VERSION,
@@ -286,12 +324,19 @@ function analysisSummary(analysis: ClipAnalysis, track: Track): string {
   const cut =
     `Schnitt ${(analysis.startMs / 1000).toFixed(1)}-${(analysis.endMs / 1000).toFixed(1)}s`;
 
-  if (track === "viral") {
+  if (bewertungsart(track) === "krassheit") {
+    const hoehepunkt =
+      analysis.peakMs !== undefined ? ` (Höhepunkt ${(analysis.peakMs / 1000).toFixed(1)}s)` : "";
     const trick =
       analysis.highlightStartMs !== undefined && analysis.highlightEndMs !== undefined
-        ? `Trick ${(analysis.highlightStartMs / 1000).toFixed(1)}-${(analysis.highlightEndMs / 1000).toFixed(1)}s`
+        ? `Trick ${(analysis.highlightStartMs / 1000).toFixed(1)}-${(analysis.highlightEndMs / 1000).toFixed(1)}s${hoehepunkt}`
         : "Trick unbekannt";
-    return `Stunt ${(analysis.stuntScore ?? 0).toFixed(2)}, ${trick}, ${cut}. ${analysis.description}`;
+    // Die Beschreibung des Fensters, wenn es sie gibt: im Protokoll steht dann,
+    // was wirklich ins Video kommt, und nicht, was sonst noch im Clip liegt.
+    return (
+      `Stunt ${(analysis.stuntScore ?? 0).toFixed(2)}, ${trick}, ${cut}. ` +
+      `${analysis.momentDescription || analysis.description}`
+    );
   }
   return `Kleidung ${analysis.apparelScore.toFixed(2)}, ${cut}. ${analysis.description}`;
 }
@@ -308,12 +353,17 @@ async function analysierbareOrdnerFilter(track: Track) {
   return { rootFolderId: { in: wurzeln.map((w) => w.driveFolderId) } };
 }
 
-/** Analysiert alle noch nicht (oder mit alter Prompt-Version) ausgewerteten Clips - siehe Auftrag 5.1. */
-export async function analyzeUnanalyzedClips(
-  limit = ANALYZE_BATCH_LIMIT,
-  track: Track = "promo",
-): Promise<AnalyzedClipSummary[]> {
-  const pending = await prisma.clip.findMany({
+/**
+ * Die Clips, die als Naechstes neu vermessen werden - in genau der
+ * Reihenfolge, in der es geschieht.
+ *
+ * Als eigene Funktion, weil die Reihenfolge eine Entscheidung ist und keine
+ * Nebensache: sie bestimmt, wie lange es dauert, bis eine Aenderung an der
+ * Analyse im fertigen Video ankommt. Ohne eigene Funktion liesse sie sich nur
+ * pruefen, indem man wirklich analysiert - also mit Gemini und Minuten.
+ */
+export async function naechsteZuAnalysieren(track: Track, limit: number) {
+  return prisma.clip.findMany({
     where: {
       track,
       ...(await analysierbareOrdnerFilter(track)),
@@ -329,8 +379,30 @@ export async function analyzeUnanalyzedClips(
       OR: [{ analysisVersion: null }, { analysisVersion: { not: CURRENT_ANALYSIS_VERSION } }],
     },
     take: limit,
-    orderBy: { createdAt: "asc" },
+    // Bei den Reels-Sparten die am SCHWAECHSTEN bewerteten zuerst - das sieht
+    // verkehrt herum aus und ist Absicht.
+    //
+    // Wer neu vermessen wird, hat eine veraltete Bewertung. Am meisten aendert
+    // sich dort, wo die alte Bewertung den Clip AUSGESCHLOSSEN hat: der
+    // fruehere Prompt setzte jeden Fehlversuch auf 0, und der Kandidatenfilter
+    // verlangt 0.25. Genau diese Clips zuerst zu vermessen bringt die Fails
+    // nach einem einzigen Abgleich zurueck statt nach Tagen.
+    //
+    // Bei den Kleidungs-Sparten aendert sich nichts an der Bewertung, dort
+    // bleibt es beim Aeltesten zuerst.
+    orderBy:
+      bewertungsart(track) === "krassheit"
+        ? [{ stuntScore: { sort: "asc" as const, nulls: "first" as const } }, { createdAt: "asc" as const }]
+        : [{ createdAt: "asc" as const }],
   });
+}
+
+/** Analysiert alle noch nicht (oder mit alter Prompt-Version) ausgewerteten Clips - siehe Auftrag 5.1. */
+export async function analyzeUnanalyzedClips(
+  limit = ANALYZE_BATCH_LIMIT,
+  track: Track = "promo",
+): Promise<AnalyzedClipSummary[]> {
+  const pending = await naechsteZuAnalysieren(track, limit);
 
   const results: AnalyzedClipSummary[] = [];
   const gestartet = Date.now();
@@ -442,7 +514,7 @@ async function analysiereEinenClip(
     }
 
     // Die Ordner-Beschreibung aus dem Dashboard als Einordnung mitgeben.
-    const beschreibungen = await folderDescriptions(track);
+    const beschreibungen = await folderDescriptions(clipSparte(track));
     const kontext = clip.rootFolderId ? (beschreibungen.get(clip.rootFolderId) ?? "") : "";
 
     return await analyzeClip(pfad, guessMimeType(clip.name), clip.durationMs, track, kontext);
@@ -457,6 +529,13 @@ export interface ComposedScene {
   startMs: number;
   endMs: number;
   seconds: number;
+  /**
+   * Fremdmaterial: die öffentliche Adresse des behaltenen Referenzvideos.
+   * Ist sie gesetzt, stammt diese Szene 1:1 aus der Vorlage - startMs/endMs
+   * sind dann das Fenster im Referenzvideo, und es wird nichts aus Drive
+   * geladen. clipId/driveFileId bleiben dabei leer.
+   */
+  sourceUrl?: string;
 }
 
 /** Eine Textphase auf der Zeitachse des fertigen Videos. */
@@ -534,7 +613,8 @@ export async function composeVideo(
       disabled: false,
       ...(verwendbar ? { rootFolderId: { in: verwendbar } } : {}),
       apparelScore: { gte: APPAREL_SCORE_THRESHOLD },
-      analysisVersion: CURRENT_ANALYSIS_VERSION,
+      // Verwendbar, nicht aktuell - siehe MIN_USABLE_ANALYSIS_VERSION.
+      analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION },
     },
     orderBy: { lastUsedAt: { sort: "asc", nulls: "first" } },
     take: poolSize,
@@ -579,6 +659,9 @@ export async function composeVideo(
       desiredCount: wantedCount || undefined,
       themeHint: options.themeHint || undefined,
       fixedHookText: options.fixedHookText || undefined,
+      // Sparte durchreichen, damit der Hook-Text in der Sprache formuliert wird,
+      // in der das Reel spaeter auch gepostet wird ("promo" -> Deutsch).
+      track,
     },
   );
 
@@ -646,7 +729,7 @@ export async function composeVideo(
 // ---------------------------------------------------------------------------
 
 /** Unterhalb davon ist kein Trick zu sehen, den ein Edit zeigen könnte. */
-const STUNT_SCORE_THRESHOLD = 0.25;
+export const STUNT_SCORE_THRESHOLD = 0.25;
 
 /**
  * Wie schwer die von Hand gezogene Reihenfolge wiegt.
@@ -657,6 +740,22 @@ const STUNT_SCORE_THRESHOLD = 0.25;
  * Ausdrücklich so gewollt: die Reihenfolge ist ein Hinweis, keine Anweisung.
  */
 const RANG_BONUS = 0.3;
+
+/**
+ * Wie schwer es wiegt, dass ein Clip lange nicht dran war.
+ *
+ * Hier stand vorher nichts, und genau das war der Fehler. Die Rotation war nur
+ * das ZWEITE Sortierkriterium der Datenbankabfrage - sie entschied also erst
+ * bei exakt gleicher Bewertung, und bei Kommazahlen wie 0.72 gegen 0.68 tritt
+ * das nie ein. Aus dem Betrieb: "es kommen immer dieselben fünf Videos".
+ *
+ * Als Bonus auf der Bewertungsskala verschiebt sie um höchstens ±0,175. Ein
+ * lange nicht verwendeter Clip überholt damit einen, der bis zu 0,35 besser
+ * bewertet ist - spürbar, aber ein wirklich herausragender Trick gewinnt
+ * weiterhin. Bewusst KEINE harte Sperrfrist: die wäre zuverlässiger, würde
+ * aber bei einer kleinen Bibliothek ins Leere greifen.
+ */
+const ROTATIONS_BONUS = 0.35;
 
 /**
  * Die Gunst je Clip: 1 ganz oben im Ordner, 0 ganz unten, 0,5 unsortiert.
@@ -694,6 +793,53 @@ async function rangGunst(track: Track): Promise<Map<string, number>> {
 }
 
 /**
+ * Die Frische je Clip: 1 fuer den am laengsten nicht verwendeten, 0 fuer den
+ * zuletzt verwendeten, nie verwendete ganz vorn.
+ *
+ * Ueber den Rang normiert und nicht ueber den Abstand in Tagen: sonst haengt
+ * die Wirkung davon ab, wie lange das Werkzeug schon laeuft. Nach einer
+ * Betriebspause waeren sonst ploetzlich alle Clips gleich "frisch" und die
+ * Rotation waere wieder wirkungslos.
+ */
+async function rotationsGunst(track: Track): Promise<Map<string, number>> {
+  const clips = await prisma.clip.findMany({
+    where: { track },
+    select: { id: true, lastUsedAt: true },
+  });
+
+  // Nach dem ZEITPUNKT gestaffelt, nicht nach der Position in der Liste.
+  //
+  // Der Unterschied ist nicht kosmetisch. Über die Position bekämen 25 Clips
+  // immer die Werte 1,0 bis 0,0 - auch dann, wenn noch keiner verwendet wurde
+  // und alle gleich frisch sind. Die Reihenfolge käme dann aus der
+  // Abfragereihenfolge der Datenbank, und der erste Clip hätte grundlos einen
+  // Vorsprung von 0,175. An der Prüfung gemessen: derselbe Clip landete
+  // dadurch in allen fünf Videos, obwohl die Rotation ihn längst hätte
+  // verdrängen müssen.
+  //
+  // Clips, die im selben Video verwendet wurden, teilen sich denselben
+  // Zeitpunkt und damit denselben Wert - so wie es sein soll.
+  const zeitpunkte = [...new Set(clips.map((c) => c.lastUsedAt?.getTime() ?? -1))].sort(
+    (a, b) => a - b,
+  );
+
+  const gunst = new Map<string, number>();
+
+  // Nur ein Zeitpunkt heisst: alle gleich frisch. Dann sagt die Rotation
+  // nichts, und 0,5 lässt den Bonus verschwinden statt zu würfeln.
+  if (zeitpunkte.length < 2) {
+    for (const c of clips) gunst.set(c.id, 0.5);
+    return gunst;
+  }
+
+  const stufe = new Map(zeitpunkte.map((t, i) => [t, 1 - i / (zeitpunkte.length - 1)]));
+  for (const c of clips) {
+    gunst.set(c.id, stufe.get(c.lastUsedAt?.getTime() ?? -1) ?? 0.5);
+  }
+  return gunst;
+}
+
+/**
  * Die Bewertung, auf die es in dieser Sparte ankommt.
  *
  * Bei den Reels die Krassheit des Tricks, bei allem, was die Ware zeigen soll,
@@ -707,13 +853,25 @@ function bewertungVon(
   return (bewertungsart(track) === "krassheit" ? clip.stuntScore : clip.apparelScore) ?? 0;
 }
 
-/** Bewertung plus Gunst - die Zahl, nach der der Kandidatenkreis entsteht. */
+/**
+ * Bewertung, Handreihenfolge und Frische - die Zahl, nach der der
+ * Kandidatenkreis entsteht.
+ *
+ * Beide Boni sind als Abweichung von der Mitte formuliert (Wert minus 0,5),
+ * damit sie einen Clip nicht pauschal anheben, sondern nur gegeneinander
+ * verschieben. Ein Clip ohne Angabe bleibt mit 0,5 neutral.
+ */
 function effektiveBewertung(
   clip: { id: string; stuntScore: number | null; apparelScore: number | null },
   track: Track,
   gunst: Map<string, number>,
+  frische: Map<string, number>,
 ): number {
-  return bewertungVon(clip, track) + RANG_BONUS * ((gunst.get(clip.id) ?? 0.5) - 0.5);
+  return (
+    bewertungVon(clip, track) +
+    RANG_BONUS * ((gunst.get(clip.id) ?? 0.5) - 0.5) +
+    ROTATIONS_BONUS * ((frische.get(clip.id) ?? 0.5) - 0.5)
+  );
 }
 
 /**
@@ -735,13 +893,18 @@ export async function viraleKandidaten(
   wantedCount: number,
   ausgeschlossen: string[],
 ) {
-  const verwendbar = await usableFolderIds(track);
-  const gunst = await rangGunst(track);
+  // Die Clip-Bibliothek der Sparte - bei den Interaktions-Reels die der Promo-Sparte.
+  const quelle = clipSparte(track);
+  const verwendbar = await usableFolderIds(quelle);
+  const gunst = await rangGunst(quelle);
+  const frische = await rotationsGunst(quelle);
   const nachKrassheit = bewertungsart(track) === "krassheit";
 
   const grundfilter = {
-    track,
-    analysisVersion: CURRENT_ANALYSIS_VERSION,
+    track: quelle,
+    // Nicht CURRENT: siehe MIN_USABLE_ANALYSIS_VERSION. Ein Hochzaehlen der
+    // aktuellen Version darf die Videoerzeugung nicht anhalten.
+    analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION },
     // Die Mindestbewertung haelt fern, was der Sparte nichts bringt: einen
     // Clip ohne Trick bei den Reels, einen ohne sichtbare Kleidung dort, wo
     // die Ware gezeigt werden soll.
@@ -757,13 +920,24 @@ export async function viraleKandidaten(
   // Rangfolge von Hand verschiebt die Reihenfolge noch, und würde schon hier
   // auf die Wunschanzahl gekürzt, käme ein hochgezogener Clip nie hinein.
   //
-  // Der Kreis selbst bleibt bewusst eng (die Gewünschten plus ein paar
-  // Ersatzleute): bei einem grossen Kreis könnte die Auswahl einen der
-  // stärksten Tricks zugunsten von Abwechslung übergehen.
-  const kreisGroesse = wantedCount + VIRAL_POOL_SPARE;
+  // Der Kreis war bewusst eng - die Gewünschten plus vier -, damit die Auswahl
+  // keinen der stärksten Tricks zugunsten von Abwechslung übergeht. Bei fünf
+  // gewünschten Clips wählte das Modell damit aus neun, und diese neun standen
+  // nach Bewertung fest: Tag für Tag dieselben.
+  //
+  // Jetzt steckt die Rotation in der Bewertung selbst, deshalb ist ein weiter
+  // Kreis nicht mehr gefährlich - er ist die Voraussetzung dafür, dass sie
+  // überhaupt etwas bewirken kann. Die Untergrenze bildet ab, wie viele Clips
+  // tatsächlich rotieren sollen; darunter dreht sich nichts, egal wie hoch der
+  // Bonus steht.
+  const kreisGroesse = Math.max(wantedCount + VIRAL_POOL_SPARE, ROTIERENDER_KREIS);
 
   const roh = await prisma.clip.findMany({
     where: ausgeschlossen.length ? { ...grundfilter, id: { notIn: ausgeschlossen } } : grundfilter,
+    // Nur die Vorauswahl aus der Datenbank. Die eigentliche Reihenfolge macht
+    // effektiveBewertung weiter unten - hier wird lediglich sichergestellt,
+    // dass genug Material hereinkommt, damit Handreihenfolge und Frische die
+    // Reihenfolge noch umstellen können.
     orderBy: [
       nachKrassheit
         ? { stuntScore: "desc" as const }
@@ -774,7 +948,11 @@ export async function viraleKandidaten(
   });
 
   return [...roh]
-    .sort((a, b) => effektiveBewertung(b, track, gunst) - effektiveBewertung(a, track, gunst))
+    .sort(
+      (a, b) =>
+        effektiveBewertung(b, track, gunst, frische) -
+        effektiveBewertung(a, track, gunst, frische),
+    )
     .slice(0, kreisGroesse);
 }
 
@@ -788,10 +966,37 @@ const VIRAL_MIN_SECONDS_PER_SCENE = 0.7;
 
 const VIRAL_DEFAULT_TOTAL_SECONDS = 13;
 
-/** Ersatzleute über die gewünschte Anzahl hinaus: genug, damit die Auswahl
- *  Reihenfolge und Abwechslung gestalten kann, zu wenig, um einen der besten
- *  Tricks fallen zu lassen. */
-const VIRAL_POOL_SPARE = 4;
+/**
+ * So viele Einstellungen braucht ein Edit mindestens - darunter wirkt er wie ein
+ * abgebrochener Clip. Wird auch als Untergrenze für die Auswahl genutzt: gibt es
+ * genug taugliche Clips, entsteht immer ein Video mit mindestens so vielen
+ * Szenen.
+ *
+ * Der Grund, warum das eine eigene Untergrenze braucht: in den Kleider-Sparten
+ * (apparel) haben die Clips keine kurzen Trickfenster, sondern ~1,8s lange
+ * Ausschnitte. Bei einer knappen Ziellänge war die Längenbremse (used >=
+ * totalSeconds) sonst schon nach zwei Szenen erreicht, und der Edit fiel an
+ * dieser Mindestzahl durch - Tag für Tag. Bei den viralen Sparten sind die
+ * Szenen kurz genug, dass diese Zahl längst vorher erreicht ist; dort ändert
+ * die Untergrenze nichts.
+ */
+const VIRAL_MIN_SCENES = 3;
+
+/** Ersatzleute über die gewünschte Anzahl hinaus. */
+const VIRAL_POOL_SPARE = 6;
+
+/**
+ * Wie viele Clips mindestens im Kandidatenkreis stehen sollen.
+ *
+ * Aus dem Betrieb: die Sparte hat rund 25 brauchbare Clips, und davon sollen
+ * etwa die besten 15 rotieren. Ein Kreis, der kleiner ist als diese Zahl, kann
+ * gar nicht rotieren - selbst mit dem höchsten Bonus stehen dann immer
+ * dieselben zur Wahl.
+ *
+ * Wächst die Bibliothek, gehört der Wert hoch. Er deckelt nach oben nichts:
+ * verlangt ein Konzept mehr Einstellungen, gewinnt wantedCount + Ersatzleute.
+ */
+const ROTIERENDER_KREIS = Number(process.env.VIRAL_ROTATION_POOL ?? 15);
 
 export interface ViralComposeOptions {
   /** Text des Overlays - stammt aus dem gewählten Konzept. */
@@ -812,6 +1017,26 @@ export interface ViralComposeOptions {
    * eigene, längere Eröffnungseinstellung.
    */
   textPhases?: ConceptTextPhase[];
+  /**
+   * Worum es gehen soll, ohne dass es im Bild steht - aus dem Dialog.
+   *
+   * Getrennt vom hookText, weil beides auseinanderfallen kann: "5 Clips,
+   * möglichst Stürze" sagt, was gesucht wird, der eingeblendete Text sagt
+   * etwas ganz anderes. Ohne dieses Feld wäre die Auswahl blind für den
+   * eigentlichen Wunsch.
+   */
+  themeHint?: string;
+  /**
+   * Das behaltene Referenzvideo (öffentliche Adresse). Nur gesetzt, wenn das
+   * Konzept Fremdmaterial hat - dann können einzelne Phasen einen Ausschnitt
+   * daraus 1:1 zeigen.
+   */
+  referenceVideoUrl?: string | null;
+  /**
+   * Übersteuerung des Fremdmaterials: "auto" folgt der Analyse (Phasen mit
+   * useReference), "an" erzwingt es, "aus" verbietet es (rein eigene Clips).
+   */
+  foreignMode?: string | null;
 }
 
 /** Wie lang die Aufbau-Einstellung höchstens und mindestens sein darf. */
@@ -825,10 +1050,24 @@ const SETUP_MAX_SECONDS = 5;
  * oder wurde sie falsch geschätzt, bliebe der Text unlesbar stehen. Lehre aus
  * dem Schwesterprojekt: Lesezeit einplanen.
  */
-function lesezeitSekunden(text: string): number {
+export function lesezeitSekunden(text: string): number {
   const woerter = text.trim().split(/\s+/).filter(Boolean).length;
-  return 0.6 + woerter * 0.32;
+  return Math.min(LESEZEIT_DECKEL, 0.6 + woerter * 0.32);
 }
+
+/**
+ * Obergrenze der eingeplanten Lesezeit.
+ *
+ * Ohne sie wächst die Eröffnungseinstellung mit jedem Wort weiter: ein Text
+ * mit vierzehn Wörtern verlangte fünf Sekunden, und die bekam er auch, weil
+ * SETUP_MAX_SECONDS genau dort liegt. Ein Reel, das fünf Sekunden lang ein
+ * Standbild mit Text zeigt, ist vorbei, bevor der erste Trick kommt.
+ *
+ * Der Wert stammt aus dem Vorgängersystem, das dort seit Langem läuft. Er
+ * deckelt nur die LESEZEIT: verlangt eine Vorlage ausdrücklich eine längere
+ * Eröffnung, gilt weiterhin ihre Angabe.
+ */
+const LESEZEIT_DECKEL = 3.2;
 
 /**
  * Schneidet eine Szene so zu, dass der Trick darin vollständig vorkommt.
@@ -842,6 +1081,7 @@ function lesezeitSekunden(text: string): number {
 export function viralSceneWindow(clip: {
   highlightStartMs: number | null;
   highlightEndMs: number | null;
+  peakMs?: number | null;
   startMs: number | null;
   endMs: number | null;
   durationMs: number | null;
@@ -859,12 +1099,86 @@ export function viralSceneWindow(clip: {
     Math.max(VIRAL_MIN_SECONDS_PER_SCENE, wanted),
   );
 
-  // Der Absprung bekommt ein Fünftel der Szene als Vorlauf, der Rest gehört
-  // dem Flug und der Landung.
-  let startMs = takeoff - seconds * 1000 * 0.2;
+  // Passt der ganze Trick in eine Einstellung, entscheidet der Absprung: er
+  // bekommt ein Fünftel der Szene als Vorlauf, der Rest gehört dem Flug und
+  // der Landung. Das ist der Normalfall und bleibt unverändert.
+  //
+  // Ist der Trick dagegen länger als eine Einstellung dauern darf - Anlauf,
+  // Klettern, dann der Salto -, führt derselbe Schnitt dazu, dass die Landung
+  // hinten herausfällt: gezeigt wird der Anlauf, die Pointe fehlt. Dann
+  // entscheidet der Höhepunkt, und der Rest des Trickfensters fällt weg.
+  const peak = clip.peakMs;
+  const peakBrauchbar =
+    peak !== null && peak !== undefined && peak >= takeoff && peak <= landing;
+
+  let startMs =
+    wanted > VIRAL_MAX_SECONDS_PER_SCENE && peakBrauchbar
+      ? peak - seconds * 1000 * PEAK_VORLAUF_ANTEIL
+      : takeoff - seconds * 1000 * 0.2;
   startMs = Math.max(0, Math.min(startMs, limit - seconds * 1000));
 
   return { startMs: Math.round(Math.max(0, startMs)), seconds: Math.round(seconds * 100) / 100 };
+}
+
+/**
+ * Wie viel der Einstellung vor dem Höhepunkt liegt, wenn nach ihm geschnitten
+ * wird.
+ *
+ * Weniger als die Hälfte, weil danach mehr passieren muss als davor: der
+ * Aufprall, die Landung, das Ausrollen. Davor reicht ein kurzer Anlauf, damit
+ * der Moment nicht aus dem Nichts kommt.
+ */
+const PEAK_VORLAUF_ANTEIL = 0.4;
+
+export interface SzenenKandidat {
+  clipId: string;
+  driveFileId: string;
+  startMs: number;
+  seconds: number;
+}
+
+/**
+ * Füllt die Einstellungen eines Edits nach Reihenfolge und Ziellänge - der
+ * Kern, an dem sich der Kleider-Fehler zeigte, deshalb als reine, prüfbare
+ * Funktion herausgezogen.
+ *
+ * Regeln:
+ *  - Die Ziellänge ist eine Obergrenze, keine Quote: lieber etwas länger als
+ *    eine abgeschnittene letzte Einstellung.
+ *  - ABER erst ab `minSzenen` greift diese Bremse. Sonst reichen bei langen
+ *    Einstellungen (Kleider-Clips: ~1,8s) schon zwei, um die Ziellänge zu
+ *    erreichen, und der Edit fällt an der Mindestzahl durch. Bis `minSzenen`
+ *    erreicht ist, wird also weiter gefüllt, solange Kandidaten da sind.
+ */
+export function fuelleSzenenNachBudget(
+  kandidaten: SzenenKandidat[],
+  totalSeconds: number,
+  minSzenen = VIRAL_MIN_SCENES,
+): ComposedScene[] {
+  const scenes: ComposedScene[] = [];
+  let used = 0;
+
+  for (const k of kandidaten) {
+    if (
+      scenes.length >= minSzenen &&
+      used + k.seconds > totalSeconds + VIRAL_MAX_SECONDS_PER_SCENE
+    ) {
+      break;
+    }
+
+    scenes.push({
+      clipId: k.clipId,
+      driveFileId: k.driveFileId,
+      startMs: k.startMs,
+      endMs: k.startMs + Math.round(k.seconds * 1000),
+      seconds: k.seconds,
+    });
+    used += k.seconds;
+
+    if (scenes.length >= minSzenen && used >= totalSeconds) break;
+  }
+
+  return scenes;
 }
 
 /**
@@ -896,11 +1210,12 @@ async function waehleAufbauSzene(
 ): Promise<ComposedScene | null> {
   // Bewusst ohne Mindestbewertung: der Aufbau darf ausdrücklich ein ruhiger
   // Clip sein, und genau die sind sonst aussortiert.
-  const verwendbar = await usableFolderIds(track);
+  const verwendbar = await usableFolderIds(clipSparte(track));
   const kandidaten = await prisma.clip.findMany({
     where: {
-      track,
-      analysisVersion: CURRENT_ANALYSIS_VERSION,
+      track: clipSparte(track),
+      // Verwendbar, nicht aktuell - siehe MIN_USABLE_ANALYSIS_VERSION.
+      analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION },
       disabled: false,
       ...(verwendbar ? { rootFolderId: { in: verwendbar } } : {}),
       ...(ausgeschlossen.length ? { id: { notIn: ausgeschlossen } } : {}),
@@ -910,7 +1225,7 @@ async function waehleAufbauSzene(
   });
   if (!kandidaten.length) return null;
 
-  const beschreibungen = await folderDescriptions(track);
+  const beschreibungen = await folderDescriptions(clipSparte(track));
   const gewaehlt = await selectSetupClip(
     kandidaten.map((c) => ({
       id: c.id,
@@ -948,15 +1263,205 @@ async function waehleAufbauSzene(
   };
 }
 
+/**
+ * Ob eine Phase ihren Bildinhalt 1:1 aus der Vorlage übernimmt.
+ *
+ * Nur mit brauchbarem Fenster (Ende nach Anfang) - ohne das gäbe es nichts
+ * abzuspielen, und die Phase gilt als eigene Aufnahme.
+ */
+function istFremdPhase(p: ConceptTextPhase): boolean {
+  return (
+    p.useReference === true &&
+    typeof p.refStartMs === "number" &&
+    typeof p.refEndMs === "number" &&
+    p.refEndMs > p.refStartMs
+  );
+}
+
+/**
+ * Entscheidet, ob für dieses Video Fremdmaterial verwendet wird.
+ *
+ * Voraussetzung ist immer ein behaltenes Referenzvideo und mindestens eine
+ * Phase mit erkanntem Ausschnitt. "aus" schaltet es ab (rein eigene Clips),
+ * "auto" und "an" folgen den erkannten Phasen - "an" ist die ausdrückliche
+ * Bestätigung des Nutzers, falls die Analyse unsicher war.
+ */
+function fremdmaterialAktiv(
+  foreignMode: string | null | undefined,
+  referenceVideoUrl: string | null | undefined,
+  phasen: ConceptTextPhase[],
+): boolean {
+  if (!referenceVideoUrl) return false;
+  if (foreignMode === "aus") return false;
+  return phasen.some(istFremdPhase);
+}
+
+/**
+ * Stellt einen Edit zusammen, bei dem einzelne Phasen einen Ausschnitt der
+ * Vorlage 1:1 zeigen (Meme, Filmszene, die im Text genannte Aufnahme).
+ *
+ * Anders als der Montage-Weg geht das Phase für Phase in der Reihenfolge des
+ * Konzepts vor: eine Fremdphase wird zu genau einer Szene aus dem
+ * Referenzvideo (Fenster refStartMs..refEndMs), eine eigene Phase wird aus den
+ * stärksten eigenen Clips gefüllt, bis ihre Dauer erreicht ist. Der Text jeder
+ * Phase liegt über genau diesem Abschnitt - beim "One Ball / Two Ball"-Beispiel
+ * steht also "One Ball" über den übernommenen Ballsport-Aufnahmen und erst
+ * danach kommen die eigenen Clips.
+ */
+async function composeViralVideoMitFremdmaterial(
+  track: Track,
+  options: ViralComposeOptions,
+  referenceVideoUrl: string,
+  phasen: ConceptTextPhase[],
+): Promise<ComposedVideo> {
+  const eigenePhasen = phasen.filter((p) => !istFremdPhase(p));
+  const eigeneSekunden = eigenePhasen.reduce((a, p) => a + Math.max(1, p.seconds), 0);
+
+  // Genug eigene Clips für alle eigenen Phasen sammeln - grob ein Clip je
+  // Sekunde, mindestens einer je Phase.
+  let orderedClips: Awaited<ReturnType<typeof viraleKandidaten>> = [];
+  if (eigenePhasen.length) {
+    const gewuenschteClips = Math.max(
+      eigenePhasen.length,
+      Math.round(eigeneSekunden / VIRAL_TARGET_SECONDS_PER_SCENE),
+    );
+    let candidates = await viraleKandidaten(track, gewuenschteClips, options.excludeClipIds ?? []);
+    if (candidates.length < eigenePhasen.length && (options.excludeClipIds ?? []).length) {
+      candidates = await viraleKandidaten(track, gewuenschteClips, []);
+    }
+    if (!candidates.length) {
+      throw new Error(
+        "Für den eigenen Teil dieses Edits stehen keine verwertbaren Höhepunkte bereit - erst die Clips analysieren.",
+      );
+    }
+
+    const beschreibungen = await folderDescriptions(clipSparte(track));
+    const payload: ViralCandidate[] = candidates.map((c) => ({
+      id: c.id,
+      description: c.description ?? "",
+      momentDescription: c.momentDescription ?? undefined,
+      stuntScore: bewertungVon(c, track),
+      trickMs: (c.highlightEndMs ?? 0) - (c.highlightStartMs ?? 0),
+      folderContext: c.rootFolderId ? beschreibungen.get(c.rootFolderId) : undefined,
+      momentArt: c.momentArt ?? undefined,
+    }));
+    const orderedIds = await selectViralScenes(
+      payload,
+      candidates.length,
+      options.hookText,
+      options.themeHint ?? "",
+    );
+    const byId = new Map(candidates.map((c) => [c.id, c]));
+    orderedClips = orderedIds
+      .map((id) => byId.get(id))
+      .filter((c): c is NonNullable<typeof c> => !!c);
+  }
+
+  const alleSzenen: ComposedScene[] = [];
+  const textPhases: ComposedTextPhase[] = [];
+  let cursorMs = 0;
+  let clipPtr = 0;
+
+  for (const phase of phasen) {
+    const phasenStartMs = cursorMs;
+
+    if (istFremdPhase(phase)) {
+      const dauerMs = phase.refEndMs! - phase.refStartMs!;
+      alleSzenen.push({
+        clipId: "",
+        driveFileId: "",
+        startMs: phase.refStartMs!,
+        endMs: phase.refEndMs!,
+        seconds: Math.round((dauerMs / 1000) * 100) / 100,
+        sourceUrl: referenceVideoUrl,
+      });
+      cursorMs += dauerMs;
+    } else {
+      // Eigene Clips füllen, bis die Dauer der Phase erreicht ist - aber
+      // mindestens einen, sonst bliebe die Phase textlos ohne Bild.
+      const zielSekunden = Math.max(1, phase.seconds);
+      let genutzt = 0;
+      let gesetzt = 0;
+      while (clipPtr < orderedClips.length) {
+        const clip = orderedClips[clipPtr];
+        const { startMs, seconds } = viralSceneWindow(clip);
+        alleSzenen.push({
+          clipId: clip.id,
+          driveFileId: clip.driveFileId,
+          startMs,
+          endMs: startMs + Math.round(seconds * 1000),
+          seconds,
+        });
+        cursorMs += Math.round(seconds * 1000);
+        genutzt += seconds;
+        gesetzt++;
+        clipPtr++;
+        if (gesetzt >= 1 && genutzt >= zielSekunden) break;
+      }
+    }
+
+    const dauerMs = cursorMs - phasenStartMs;
+    // Fremdphasen bekommen KEINE eigene Texteinblendung: der übernommene
+    // Ausschnitt trägt den Text der Vorlage schon in sich (er ist ja 1:1
+    // übernommen), ein zweites Overlay würde ihn doppeln. Nur eigene Phasen
+    // legen ihren Text über die Montage.
+    // Phasen ohne Bild (die Clips gingen aus) tragen wir gar nicht ein.
+    if (dauerMs > 0 && !istFremdPhase(phase)) {
+      textPhases.push({ text: phase.text, startMs: phasenStartMs, durationMs: dauerMs });
+    }
+  }
+
+  if (alleSzenen.length < 1) {
+    throw new Error("Zu wenige verwertbare Szenen für einen Edit mit Fremdmaterial.");
+  }
+
+  const fremdAnzahl = alleSzenen.filter((s) => s.sourceUrl).length;
+  const gesamt = alleSzenen.reduce((a, s) => a + s.seconds, 0);
+  await logActivity(
+    `${trackLabel(track)}: Edit mit Fremdmaterial zusammengestellt - ` +
+      `${alleSzenen.length} Szenen (${fremdAnzahl} aus der Vorlage), ${gesamt.toFixed(1)}s.`,
+    { track },
+  );
+
+  const fileTitle = await erfindeVideoTitel({
+    sceneDescriptions: await beschreibungenFuer(alleSzenen),
+    texts: phasen.map((p) => p.text),
+    track,
+  });
+
+  return { hookText: phasen[0].text, scenes: alleSzenen, textPhases, fileTitle };
+}
+
 /** Stellt einen viralen Edit aus den stärksten Höhepunkten zusammen. */
 export async function composeViralVideo(
   track: Track,
   options: ViralComposeOptions,
 ): Promise<ComposedVideo> {
   const gesamtSoll = options.totalSeconds ?? VIRAL_DEFAULT_TOTAL_SECONDS;
-  const phasen: ConceptTextPhase[] = options.textPhases?.length
+  let phasen: ConceptTextPhase[] = options.textPhases?.length
     ? options.textPhases
     : [{ text: options.hookText, seconds: gesamtSoll, role: "plain", sceneHint: "" }];
+
+  // Konzepte mit Fremdmaterial gehen einen eigenen Weg: dort muss ein
+  // Ausschnitt der Vorlage 1:1 an genau der Phase erscheinen, die ihn braucht.
+  // Der bewährte Montage-Weg unten bleibt für alle anderen Konzepte
+  // unangetastet.
+  if (fremdmaterialAktiv(options.foreignMode, options.referenceVideoUrl, phasen)) {
+    // Schutz für Konzepte, bei denen ALLE Phasen als Vorlage markiert sind:
+    // ohne eigenen Teil entstünde eine reine Kopie des Referenzvideos.
+    const gesichert = sichereEigenenTeil(phasen);
+    if (gesichert.korrigiert) {
+      await logActivity(
+        `${trackLabel(track)}: Alle Textphasen des Konzepts waren als Vorlage markiert - ` +
+          "übernommen wird nur die erste, der Rest sind eigene Clips. Konzept bitte prüfen.",
+        { track, level: "error" },
+      );
+    }
+    phasen = gesichert.phasen;
+    if (fremdmaterialAktiv(options.foreignMode, options.referenceVideoUrl, phasen)) {
+      return composeViralVideoMitFremdmaterial(track, options, options.referenceVideoUrl!, phasen);
+    }
+  }
 
   // Bei mehreren Textphasen bekommt der Aufbau eine eigene, längere
   // Eröffnungseinstellung. Die Montage teilt sich den Rest.
@@ -1009,45 +1514,54 @@ export async function composeViralVideo(
     );
   }
 
-  const beschreibungen = await folderDescriptions(track);
+  const beschreibungen = await folderDescriptions(clipSparte(track));
   const payload: ViralCandidate[] = candidates.map((c) => ({
     id: c.id,
     description: c.description ?? "",
+    // Was von diesem Clip wirklich im Video landet. Solange ein Clip noch
+    // nicht neu analysiert ist, bleibt das leer und die lange Beschreibung
+    // gilt weiter - die Umstellung braucht also keinen Stichtag.
+    momentDescription: c.momentDescription ?? undefined,
     stuntScore: bewertungVon(c, track),
     trickMs: (c.highlightEndMs ?? 0) - (c.highlightStartMs ?? 0),
     folderContext: c.rootFolderId ? beschreibungen.get(c.rootFolderId) : undefined,
+    // Damit die Auswahl einen Sturz als solchen erkennt: verlangt das Konzept
+    // an einer Stelle einen Fehlversuch, muss sie wissen, welche Clips einer
+    // sind. Aus der Beschreibung allein geht das nicht verlaesslich hervor.
+    momentArt: c.momentArt ?? undefined,
   }));
 
-  const orderedIds = await selectViralScenes(payload, Math.min(wantedCount, candidates.length));
+  // Mindestens VIRAL_MIN_SCENES anpeilen, sofern es so viele Kandidaten gibt -
+  // sonst könnte ein Konzept mit kleiner Clipzahl gar nicht genug Szenen liefern
+  // und der Edit fiele unten an der Mindestzahl durch. Ein Konzept, das mehr
+  // will, bekommt weiterhin mehr (wantedCount).
+  const zielAnzahl = Math.min(candidates.length, Math.max(wantedCount, VIRAL_MIN_SCENES));
+
+  // Der Text des Konzepts geht mit: ohne ihn waehlt die Auswahl nach Spektakel
+  // und kann inhaltlich danebenliegen, ohne dass ein Fehler vorliegt.
+  const orderedIds = await selectViralScenes(
+    payload,
+    zielAnzahl,
+    options.hookText,
+    options.themeHint ?? "",
+  );
   const byId = new Map(candidates.map((c) => [c.id, c]));
 
-  const scenes: ComposedScene[] = [];
-  let used = 0;
-
-  for (const id of orderedIds) {
-    const clip = byId.get(id);
-    if (!clip) continue;
-
-    const { startMs, seconds } = viralSceneWindow(clip);
-
-    // Die Zielllänge ist eine Obergrenze, keine Quote: lieber ein Video, das
-    // 12,4s statt 13,0s lang ist, als eine angeschnittene letzte Landung.
-    if (used + seconds > totalSeconds + VIRAL_MAX_SECONDS_PER_SCENE) break;
-
-    scenes.push({
-      clipId: clip.id,
-      driveFileId: clip.driveFileId,
-      startMs,
-      endMs: startMs + Math.round(seconds * 1000),
-      seconds,
+  const szenenKandidaten = orderedIds
+    .map((id) => byId.get(id))
+    .filter((c): c is NonNullable<typeof c> => !!c)
+    .map((clip) => {
+      const { startMs, seconds } = viralSceneWindow(clip);
+      return { clipId: clip.id, driveFileId: clip.driveFileId, startMs, seconds };
     });
-    used += seconds;
-    if (used >= totalSeconds) break;
-  }
 
-  if (scenes.length < 3) {
+  const scenes = fuelleSzenenNachBudget(szenenKandidaten, totalSeconds);
+
+  if (scenes.length < VIRAL_MIN_SCENES) {
     throw new Error("Zu wenige verwertbare Höhepunkte für einen Edit.");
   }
+
+  const used = scenes.reduce((summe, s) => summe + s.seconds, 0);
 
   // Die Bewertungen mitschreiben: nur so lässt sich nachsehen, ob wirklich die
   // stärksten Tricks im Video gelandet sind, statt es dem Video ansehen zu
@@ -1095,10 +1609,15 @@ export async function composeViralVideo(
 async function beschreibungenFuer(szenen: ComposedScene[]): Promise<string[]> {
   const clips = await prisma.clip.findMany({
     where: { id: { in: szenen.map((s) => s.clipId) } },
-    select: { id: true, name: true, description: true },
+    select: { id: true, name: true, description: true, momentDescription: true },
   });
   const byId = new Map(clips.map((c) => [c.id, c]));
-  return szenen.map((s) => byId.get(s.clipId)?.description || byId.get(s.clipId)?.name || "Clip");
+  // Der Titel soll benennen, was im Video passiert - also die Beschreibung des
+  // gezeigten Fensters, wo sie vorliegt.
+  return szenen.map((s) => {
+    const c = byId.get(s.clipId);
+    return c?.momentDescription || c?.description || c?.name || "Clip";
+  });
 }
 
 /**
@@ -1232,10 +1751,14 @@ export async function processJob(jobId: string): Promise<void> {
           driveFileId: s.driveFileId,
           startMs: s.startMs,
           endMs: s.endMs,
+          // Fremdmaterial: direkt aus dem Referenzvideo, ohne Drive-Spiegelung.
+          sourceUrl: s.sourceUrl,
         })),
         (job.textStyle as "banner" | "reference" | null) ?? undefined,
         job.videoVolume,
         (job.textPhases as unknown as ComposedTextPhase[] | null) ?? undefined,
+        // EdgeChase-Sparten (Promo, Sports, Clothing): kleiner, dezenter Text.
+        textGroesseFuer(job.track),
       );
 
       await logActivity(
@@ -1246,7 +1769,8 @@ export async function processJob(jobId: string): Promise<void> {
 
       // Jede Sparte hat ihren eigenen Zielordner in Drive - Werbevideos und
       // Parkour-Edits sollen auch dort nicht durcheinandergeraten.
-      const fileName = hookTextToFileName(job.fileTitle || job.hookText);
+      // Ohne Titel und ohne Text (Videos ganz ohne Text): ein eindeutiger Name aus der Auftrags-ID.
+      const fileName = hookTextToFileName(job.fileTitle || job.hookText || `video-${job.id.slice(0, 8)}`);
       await logActivity(`Dateiname: ${fileName}`, { videoId: jobId, track });
       const upload = await uploadToOutputFolderWithRetry(
         fileName,
@@ -1272,6 +1796,10 @@ export async function processJob(jobId: string): Promise<void> {
               job.soundTitle,
               job.requestedVia?.replace(/^Konzept:\s*/, "") ?? null,
               job.soundStatus,
+              // Kennung und Adresse gehen mit: nur so kann die Routine
+              // zurueckmelden, dass Instagram diese ID nicht kennt.
+              job.conceptId,
+              env.oeffentlicheBasisUrl,
             ),
             track,
             job.driveFolderId,
@@ -1289,17 +1817,35 @@ export async function processJob(jobId: string): Promise<void> {
         }
       }
 
+      // Öffentliche Kopie für das spätere Posten. In einem eigenen try: sie ist
+      // nur nötig, wenn die Sparte automatisch postet, und darf den fertigen
+      // Auftrag nie kippen. Instagram lädt das Reel von dieser Adresse - die
+      // Drive-Ansicht taugt dafür nicht.
+      let publicUrl: string | null = null;
+      if (isRenderStorageConfigured()) {
+        try {
+          publicUrl = await mirrorForPost(bucketFromServeUrl(env.remotionServeUrl), jobId, buffer);
+        } catch (err) {
+          await logActivity(
+            `Öffentliche Kopie fürs Posten nicht angelegt: ${err instanceof Error ? err.message : String(err)}.`,
+            { level: "error", videoId: jobId, track },
+          );
+        }
+      }
+
       await prisma.promoVideo.update({
         where: { id: jobId },
         data: {
           status: "done",
           driveUrl: upload.webViewLink,
           driveFileName: fileName,
+          publicUrl,
         },
       });
 
       await prisma.clip.updateMany({
-        where: { id: { in: scenes.map((s) => s.clipId) } },
+        // Fremdmaterial-Szenen (sourceUrl, ohne eigenen Clip) fallen raus.
+        where: { id: { in: scenes.map((s) => s.clipId).filter(Boolean) } },
         data: { lastUsedAt: new Date() },
       });
 
@@ -1370,6 +1916,22 @@ export async function processJob(jobId: string): Promise<void> {
 }
 
 /**
+ * Soll ein Video gleich nach dem Render gepostet werden?
+ *
+ * Eine ausdrückliche Wahl gilt immer (Handversuch: "direkt posten" oder "nur
+ * erstellen"). Ohne Wahl folgt der Tageslauf dem Schalter "Direkt posten" der
+ * Sparte, ein Handversuch postet nicht.
+ */
+async function autoPostFuer(
+  track: Track,
+  origin: "manual" | "scheduled" | undefined,
+  posten: boolean | undefined,
+): Promise<boolean> {
+  if (posten !== undefined) return posten;
+  return origin === "scheduled" ? postenAktiv(track) : false;
+}
+
+/**
  * Legt einen Auftrag aus einer im Dialog erarbeiteten Videobeschreibung an.
  * Gerendert wird er nicht hier - das übernimmt processJob in einem eigenen
  * Aufruf, damit die Antwort an den Nutzer nicht minutenlang aussteht.
@@ -1378,6 +1940,8 @@ export async function createJobFromSpec(
   track: Track,
   spec: VideoSpec,
   requestedVia: string,
+  /** Handversuch: direkt nach dem Render posten (true) oder nur erstellen (false). */
+  posten = false,
 ): Promise<string> {
   const composed = await composeVideo(track, {
     clipCount: spec.clipCount,
@@ -1397,10 +1961,203 @@ export async function createJobFromSpec(
       textStyle: spec.textStyle,
       fileTitle: composed.fileTitle || null,
       requestedVia,
+      // Festgehalten, damit sie in ein Konzept übernommen werden kann. Aus
+      // requestedVia liesse sie sich nur wieder herausraten.
+      themeHint: spec.themeHint?.trim() || null,
+      // Der im Dashboard gewählte Ausgabeordner für Handversuche; null lässt
+      // den bisherigen Standard gelten.
+      driveFolderId: await ausgabeOrdnerId(track, "manual"),
+      autoPost: posten,
     },
   });
 
-  await logActivity(`Auftrag aus Anweisung angelegt: "${requestedVia}"`, { videoId: job.id });
+  await logActivity(
+    `Auftrag aus Anweisung angelegt: "${requestedVia}"` + (posten ? " - wird nach dem Render gepostet" : ""),
+    { videoId: job.id },
+  );
+  return job.id;
+}
+
+/**
+ * Macht aus einem fertigen Video ein wiederverwendbares Konzept.
+ *
+ * Der Weg zurück: ein Video entsteht im Dialog, es sitzt - und ohne diesen
+ * Schritt wäre das ein Einzelfall, den niemand wiederholen kann. Die
+ * Anweisung von damals steht nur als Fliesstext am Auftrag, der Zeitplan
+ * kennt sie nicht, und beim nächsten Mal tippt man sie neu und bekommt etwas
+ * anderes.
+ *
+ * Übernommen wird, was das Video AUSMACHT - Text, Textphasen mit ihren
+ * Standzeiten, Anzahl und Länge der Einstellungen, die Textgestaltung, der
+ * Sound. Ausdrücklich NICHT übernommen werden die verwendeten Clips: ein
+ * Konzept ist eine Vorlage, keine Konserve. Jeder Lauf danach sucht sich
+ * seine eigenen Höhepunkte, sonst käme jedes Mal dasselbe Video heraus.
+ */
+export async function konzeptAusAuftrag(
+  jobId: string,
+  angaben: { title?: string; theme?: string; notes?: string } = {},
+) {
+  const job = await prisma.promoVideo.findUnique({ where: { id: jobId } });
+  if (!job) throw new Error("Video nicht gefunden.");
+
+  const scenes = (job.scenes as unknown as ComposedScene[] | null) ?? [];
+  if (!scenes.length) {
+    throw new Error("Dieses Video hat keine Einstellungen - daraus lässt sich kein Konzept ableiten.");
+  }
+
+  const track = trackFromValue(job.track);
+  const totalSeconds = Math.round(scenes.reduce((a, s) => a + s.seconds, 0) * 10) / 10;
+  const clipCount = scenes.length;
+
+  const phasen = konzeptPhasenAus(job, totalSeconds);
+
+  // Die Reihenfolge ist Absicht: was der Nutzer eingibt, gilt; sonst der
+  // Dateiname, den das Modell für genau dieses Video erfunden hat; sonst der
+  // Text im Bild. Ein Konzept ohne Titel waere in der Liste nicht zu finden.
+  const titel =
+    angaben.title?.trim() ||
+    job.fileTitle?.trim() ||
+    job.hookText.split("\n")[0].trim().slice(0, 70) ||
+    "Ohne Titel";
+
+  const datum = job.createdAt.toLocaleDateString("de-DE", {
+    day: "2-digit",
+    month: "2-digit",
+    year: "numeric",
+  });
+  const herkunft = job.requestedVia?.trim();
+  const notizen =
+    angaben.notes?.trim() ||
+    `Aus dem Video vom ${datum} übernommen.` +
+      (herkunft ? ` Anweisung damals: „${herkunft}"` : "");
+
+  const concept = await prisma.concept.create({
+    data: {
+      title: titel,
+      track,
+      hookText: job.hookText,
+      textPhases: phasen as unknown as object,
+      textStyle: job.textStyle || (bewertungsart(track) === "krassheit" ? viralTextStyle() : "reference"),
+      clipCount,
+      totalSeconds,
+      secondsPerScene: Math.round((totalSeconds / clipCount) * 100) / 100,
+      // Die Regieanweisung wandert mit: sie hat die Clipauswahl dieses Videos
+      // ueberhaupt erst getroffen. Ohne sie waehlte der naechste Lauf nach
+      // diesem Konzept wieder beliebige Hoehepunkte, und der Grund, warum das
+      // Video gefiel, ginge verloren.
+      theme: angaben.theme?.trim() || job.themeHint?.trim() || null,
+      notes: notizen,
+      // Der Sound zieht mit um: gefallen hat das Video MIT ihm. soundKind
+      // bleibt leer - was fuer ein Eintrag dahintersteckt, weiss diese
+      // Anwendung nicht, und zu raten waere schlimmer als nichts zu wissen.
+      soundAudioId: job.soundAudioId,
+      soundTitle: job.soundTitle,
+      soundStatus: job.soundAudioId ? (job.soundStatus ?? "offen") : "ohne",
+      // Es gibt bereits ein Video nach diesem Konzept - eben das, aus dem es
+      // stammt. Ohne diesen Zeitpunkt stuende das frische Konzept in der
+      // Rotation ganz vorn und wuerde morgen gleich wiederholt.
+      lastUsedAt: job.createdAt,
+    },
+  });
+
+  await logActivity(
+    `Konzept aus Video abgeleitet: "${concept.title}" - ${clipCount} Einstellungen, ` +
+      `${totalSeconds}s, ${phasen.length} Textphase(n)` +
+      (concept.soundAudioId ? `, Sound übernommen` : "") +
+      ".",
+    { track, videoId: job.id },
+  );
+
+  return concept;
+}
+
+/**
+ * Die Textphasen eines Auftrags in die Form eines Konzepts bringen.
+ *
+ * Am Auftrag stehen sie auf der Zeitachse (ab wann, wie lange), im Konzept als
+ * Abfolge mit Standzeiten - dieselbe Sache, zwei Blickwinkel. Fehlen sie ganz,
+ * stand der Text über der vollen Länge; das ist eine einzelne Phase.
+ */
+function konzeptPhasenAus(
+  job: { hookText: string; textPhases: unknown },
+  totalSeconds: number,
+): ConceptTextPhase[] {
+  const roh = (job.textPhases as unknown as ComposedTextPhase[] | null) ?? [];
+  if (!roh.length) {
+    return [{ text: job.hookText, seconds: totalSeconds, role: "plain", sceneHint: "" }];
+  }
+
+  return roh.map((p, i) => ({
+    text: p.text,
+    seconds: Math.round((p.durationMs / 1000) * 10) / 10,
+    // Bei einer einzelnen Phase steht der Text durchgehend. Bei mehreren baut
+    // die erste auf und die uebrigen loesen ein - genau so liest sie die
+    // Zusammenstellung wieder.
+    role: roh.length === 1 ? "plain" : i === 0 ? "setup" : "payoff",
+    // Was im Bild war, als dieser Text stand, waere hier die Beschreibung
+    // UNSERER eigenen Clips. Der Hinweis ist aber dafuer da, beim naechsten
+    // Mal etwas Passendes zu SUCHEN - die Clips von damals einzutragen hiesse,
+    // das Konzept auf sie festzunageln.
+    sceneHint: "",
+  }));
+}
+
+/**
+ * Legt einen Reels-Edit aus einer frei formulierten Anweisung an.
+ *
+ * Das Gegenstück zu createJobFromSpec für die Sparten, die nach Krassheit
+ * auswählen. Bewusst ohne Konzept: dieser Edit gehört zu keinem, und ihn
+ * einem unterzuschieben hiesse, dessen Rotation zu verfälschen. Wer das
+ * Ergebnis behalten will, macht hinterher aus dem fertigen Video ein Konzept.
+ *
+ * Die Textgestaltung kommt nicht aus der Anweisung: sie ist für alle Reels
+ * dieselbe Entscheidung, genau wie beim Weg über ein Konzept.
+ */
+export async function createViralJobFromSpec(
+  track: Track,
+  spec: { hookText: string; clipCount: number; totalSeconds: number; themeHint?: string },
+  requestedVia: string,
+  /** Handversuch: direkt nach dem Render posten (true) oder nur erstellen (false). */
+  posten = false,
+): Promise<string> {
+  const composed = await composeViralVideo(track, {
+    hookText: spec.hookText,
+    clipCount: spec.clipCount,
+    totalSeconds: spec.totalSeconds,
+    themeHint: spec.themeHint,
+  });
+
+  const job = await prisma.promoVideo.create({
+    data: {
+      track,
+      hookText: composed.hookText,
+      scenes: composed.scenes as unknown as object,
+      status: "queued",
+      origin: "manual",
+      textPhases: (composed.textPhases as unknown as object) ?? undefined,
+      textStyle: viralTextStyle(),
+      fileTitle: composed.fileTitle || null,
+      requestedVia,
+      themeHint: spec.themeHint?.trim() || null,
+      // Der im Dashboard gewählte Ausgabeordner für Handversuche.
+      //
+      // Ohne Einstellung bleibt es bei null: dann geht der Edit in den
+      // gewöhnlichen Ausgabeordner der Sparte, nicht in die Liste "noch zu
+      // posten". Ein Edit auf Zuruf ist ein Versuch - er soll nicht am
+      // nächsten Tag automatisch veröffentlicht werden, bevor jemand ihn
+      // beurteilt hat. Wer das anders will, trägt hier bewusst einen anderen
+      // Ordner ein.
+      driveFolderId: await ausgabeOrdnerId(track, "manual"),
+      autoPost: posten,
+    },
+  });
+
+  await logActivity(
+    `Edit aus Anweisung angelegt: "${requestedVia}"` +
+      (spec.themeHint ? ` (gesucht: ${spec.themeHint})` : "") +
+      (posten ? " - wird nach dem Render gepostet" : ""),
+    { videoId: job.id, track },
+  );
   return job.id;
 }
 
@@ -1454,14 +2211,23 @@ export interface ViralRunResult {
  * Plant den Tageslauf einer nach Konzepten arbeitenden Sparte: legt die
  * Auftraege an, rendert aber noch nichts.
  */
-export async function planViralRun(track: Track, force = false): Promise<ViralRunResult> {
+export async function planViralRun(
+  track: Track,
+  force = false,
+  /** Handversuch: ausdrückliche Wahl, ob gepostet wird. Ohne Angabe gilt der Schalter der Sparte. */
+  posten?: boolean,
+): Promise<ViralRunResult> {
+  // Serien mit Tageszähler haben eine eigene Planung: ein Video je laufender
+  // Serie und Tag, mit hochgezählter Zahl.
+  if (trackBeschreibung(track).zaehler) return planSerieRun(track, force, posten);
+
   const plan = await getViralSchedule(track);
 
   if (!plan.enabled && !force) {
     return { jobIds: [], hinweis: "Zeitplan ist abgeschaltet." };
   }
 
-  const konzepte = await konzepteFuerLauf(track, plan.videosPerDay);
+  const konzepte = await konzepteFuerLauf(track, Math.min(plan.videosPerDay, MAX_VIDEOS_PER_DAY));
   if (!konzepte.length) {
     const hinweis =
       plan.conceptMode === "fixed"
@@ -1486,8 +2252,11 @@ export async function planViralRun(track: Track, force = false): Promise<ViralRu
     try {
       const jobId = await createViralJobFromConcept(konzept.id, {
         excludeClipIds: verbrauchteClips,
-        driveFolderId: viralOutputFolderId(track),
+        // Der im Dashboard gewählte Ordner für den Tageslauf; ohne Einstellung
+        // die bisherige Liste "noch zu posten".
+        driveFolderId: (await ausgabeOrdnerId(track, "scheduled")) ?? viralOutputFolderId(track),
         origin: "scheduled",
+        autoPost: posten,
       });
       jobIds.push(jobId);
 
@@ -1509,6 +2278,140 @@ export async function planViralRun(track: Track, force = false): Promise<ViralRu
   return { jobIds, hinweis: jobIds.length === 0 && letzterFehler ? letzterFehler : undefined };
 }
 
+// ---------------------------------------------------------------------------
+// Serien mit Tageszähler ("Day {n} of posting until ...")
+// ---------------------------------------------------------------------------
+
+/** Ersetzt den Platzhalter {n} durch die Zahl. Ohne Zahl bleibt der Text, wie er ist. */
+export function setzeZaehlerEin(text: string, zahl: number | undefined): string {
+  return zahl === undefined ? text : text.replace(/\{n\}/gi, String(zahl));
+}
+
+/** Der heutige Tag in der Schweiz als "YYYY-MM-DD" - der Tag, an dem der Zähler hochgeht. */
+export function serienTag(jetzt = new Date()): string {
+  return new Intl.DateTimeFormat("sv-SE", { timeZone: "Europe/Zurich" }).format(jetzt);
+}
+
+export class SerieHeuteSchonErzeugt extends Error {
+  constructor(titel: string) {
+    super(`Die Serie "${titel}" hat heute schon ihr Video.`);
+  }
+}
+
+/**
+ * Erzeugt das heutige Video einer Serie: vergibt die nächste Zahl, legt den
+ * Auftrag an und zählt hoch.
+ *
+ * Höchstens ein Video je Serie und Tag. Der Tag wird atomar belegt (eine
+ * Update-Anweisung mit Bedingung), damit Zeitplan und Handauslösung nicht
+ * gleichzeitig beide zählen. Scheitert das Anlegen, wird der Zähler
+ * zurückgesetzt - eine übersprungene Zahl wäre im Video sichtbar.
+ */
+export async function erzeugeSerienVideo(
+  conceptId: string,
+  options: {
+    excludeClipIds?: string[];
+    origin?: "manual" | "scheduled";
+    /** Ausdrückliche Wahl, ob gepostet wird; ohne Angabe gilt der Schalter der Sparte. */
+    posten?: boolean;
+  } = {},
+): Promise<{ jobId: string; zahl: number }> {
+  const concept = await prisma.concept.findUnique({ where: { id: conceptId } });
+  if (!concept || concept.counterNext === null) {
+    throw new Error("Das ist kein Serien-Konzept.");
+  }
+  if (!concept.serieAktiv && options.origin === "scheduled") {
+    throw new Error(`Die Serie "${concept.title}" ist pausiert.`);
+  }
+
+  const heute = serienTag();
+  const track = (concept.track as Track) ?? "serie";
+  const zahl = concept.counterNext;
+
+  const belegt = await prisma.concept.updateMany({
+    where: {
+      id: conceptId,
+      counterNext: zahl,
+      OR: [{ serieLastDay: null }, { serieLastDay: { not: heute } }],
+    },
+    data: { serieLastDay: heute, counterNext: zahl + 1 },
+  });
+  if (belegt.count === 0) throw new SerieHeuteSchonErzeugt(concept.title);
+
+  try {
+    const jobId = await createViralJobFromConcept(conceptId, {
+      excludeClipIds: options.excludeClipIds,
+      driveFolderId: (await ausgabeOrdnerId(track, "scheduled")) ?? viralOutputFolderId(track),
+      origin: options.origin ?? "manual",
+      zaehler: zahl,
+      autoPost: options.posten,
+    });
+    await logActivity(`Serie "${concept.title}": Tag ${zahl} angelegt.`, { track, videoId: jobId });
+    return { jobId, zahl };
+  } catch (err) {
+    await prisma.concept.updateMany({
+      where: { id: conceptId, counterNext: zahl + 1 },
+      data: { counterNext: zahl, serieLastDay: concept.serieLastDay },
+    });
+    throw err;
+  }
+}
+
+/** Der Tageslauf einer Serien-Sparte: ein Video je laufender Serie. */
+export async function planSerieRun(
+  track: Track,
+  force = false,
+  posten?: boolean,
+): Promise<ViralRunResult> {
+  const plan = await getViralSchedule(track);
+  if (!plan.enabled && !force) {
+    return { jobIds: [], hinweis: "Zeitplan ist abgeschaltet." };
+  }
+
+  const serien = await prisma.concept.findMany({
+    where: { track, counterNext: { not: null }, serieAktiv: true },
+    orderBy: { createdAt: "asc" },
+    select: { id: true, title: true },
+  });
+  if (!serien.length) {
+    const hinweis = `Noch keine laufende Serie in "${trackLabel(track)}" - lege ein Konzept an.`;
+    await logActivity(`Zeitplan übersprungen: ${hinweis}`, { level: "error", track });
+    return { jobIds: [], hinweis };
+  }
+
+  await logActivity(
+    `Tageslauf gestartet: ${serien.length} Serie(n) - ` + serien.map((k) => `"${k.title}"`).join(", ") + ".",
+    { track },
+  );
+
+  const jobIds: string[] = [];
+  const verbrauchteClips: string[] = [];
+  const hinweise: string[] = [];
+
+  for (const serie of serien) {
+    try {
+      const { jobId } = await erzeugeSerienVideo(serie.id, {
+        excludeClipIds: verbrauchteClips,
+        origin: "scheduled",
+        posten,
+      });
+      jobIds.push(jobId);
+      const job = await prisma.promoVideo.findUnique({ where: { id: jobId } });
+      for (const scene of (job?.scenes as unknown as ComposedScene[]) ?? []) {
+        verbrauchteClips.push(scene.clipId);
+      }
+    } catch (err) {
+      const text = err instanceof Error ? err.message : String(err);
+      hinweise.push(text);
+      if (!(err instanceof SerieHeuteSchonErzeugt)) {
+        await logActivity(`Serie "${serie.title}": ${text}`, { level: "error", track });
+      }
+    }
+  }
+
+  return { jobIds, hinweis: jobIds.length === 0 ? hinweise.join(" ") : undefined };
+}
+
 /**
  * Der nächste Auftrag, der noch auf seinen Render wartet - der älteste zuerst.
  *
@@ -1519,7 +2422,9 @@ export async function planViralRun(track: Track, force = false): Promise<ViralRu
  */
 export async function nextQueuedJobId(track?: Track): Promise<string | null> {
   const job = await prisma.promoVideo.findFirst({
-    where: { status: "queued", ...(track ? { track } : {}) },
+    // Ohne Angabe nur die Sparten DIESER App: EdgeChase und Doc Meiro teilen sich
+    // eine Datenbank, jede App darf nur ihre eigenen Auftraege anstossen.
+    where: { status: "queued", track: track ?? { in: erlaubteTrackKeys() } },
     orderBy: { createdAt: "asc" },
     select: { id: true },
   });
@@ -1540,6 +2445,10 @@ export async function createViralJobFromConcept(
     excludeClipIds?: string[];
     driveFolderId?: string | null;
     origin?: "manual" | "scheduled";
+    /** Nur Serien: die Zahl, die für {n} eingesetzt wird. */
+    zaehler?: number;
+    /** Ausdrückliche Wahl, ob gepostet wird; ohne Angabe: Tageslauf nach Schalter, Handversuch nein. */
+    autoPost?: boolean;
   } = {},
 ): Promise<string> {
   const concept = await prisma.concept.findUnique({ where: { id: conceptId } });
@@ -1547,13 +2456,52 @@ export async function createViralJobFromConcept(
 
   const track = (concept.track as Track) ?? "viral";
 
+  // Serien-Konzepte tragen den Platzhalter {n}. Ohne Zahl würde er unersetzt
+  // im Video stehen - deshalb nur über erzeugeSerienVideo, das die Zahl vergibt.
+  if (concept.counterNext !== null && options.zaehler === undefined) {
+    throw new Error("Serien-Konzept: das Video muss über den Tageszähler erzeugt werden.");
+  }
+  const einsetzen = (text: string) => setzeZaehlerEin(text, options.zaehler);
+  const textPhasen = ((concept.textPhases as unknown as ConceptTextPhase[]) ?? []).map((p) => ({
+    ...p,
+    text: einsetzen(p.text),
+  }));
+
   const composed = await composeViralVideo(track, {
-    hookText: concept.hookText,
+    hookText: einsetzen(concept.hookText),
     clipCount: concept.clipCount || undefined,
     totalSeconds: concept.totalSeconds || undefined,
     excludeClipIds: options.excludeClipIds,
-    textPhases: (concept.textPhases as unknown as ConceptTextPhase[]) ?? [],
+    textPhases: textPhasen,
+    // Die Regieanweisung des Konzepts steuert die Clipauswahl - genau wie im
+    // Dialog. Ohne sie waehlte jeder Lauf beliebige Hoehepunkte, und die
+    // Vorgabe "moeglichst Fails" oder "hohe Spruenge" bliebe wirkungslos.
+    themeHint: concept.theme ?? undefined,
+    // Fremdmaterial: falls dieses Konzept einen Ausschnitt der Vorlage 1:1
+    // übernimmt, geht das behaltene Referenzvideo samt Übersteuerung mit.
+    referenceVideoUrl: concept.referenceVideoUrl,
+    foreignMode: concept.foreignMode,
   });
+
+  // Eine ID, die Instagram nicht auflösen konnte, wird nicht weitergereicht -
+  // der Edit bekommt dann den Trend-Sound, so wie ein Konzept ohne Sound. Im
+  // Protokoll steht, warum, damit es nicht wie ein Versehen aussieht.
+  const soundTot = !!concept.soundAudioId && concept.soundStatus === "unauffindbar";
+  if (soundTot) {
+    await logActivity(
+      `Konzept "${concept.title}": der hinterlegte Sound ist als unauffindbar vermerkt und ` +
+        "wird nicht angehängt. Beim Posten gilt der Trend-Sound - im Dashboard einen anderen " +
+        "Link einfügen.",
+      { level: "error", track },
+    );
+  }
+  const soundFuerAuftrag = soundTot
+    ? { soundAudioId: null, soundTitle: null, soundStatus: null }
+    : {
+        soundAudioId: concept.soundAudioId,
+        soundTitle: concept.soundTitle,
+        soundStatus: concept.soundAudioId ? concept.soundStatus : null,
+      };
 
   const job = await prisma.promoVideo.create({
     data: {
@@ -1563,24 +2511,36 @@ export async function createViralJobFromConcept(
       status: "queued",
       textPhases: (composed.textPhases as unknown as object) ?? undefined,
       fileTitle: composed.fileTitle || null,
+      // Die selbst geschriebene Caption des Konzepts (leer = Rückfall in postAuto).
+      postCaption: concept.postCaption?.trim() ? einsetzen(concept.postCaption.trim()) : null,
       origin: options.origin ?? "manual",
       // Nicht concept.textStyle: die Gestaltung ist unsere Entscheidung und
       // für alle Reels dieselbe.
       textStyle: viralTextStyle(),
-      requestedVia: `Konzept: ${concept.title}`,
+      requestedVia:
+        `Konzept: ${concept.title}` +
+        (options.zaehler !== undefined ? ` (Tag ${options.zaehler})` : ""),
       conceptId: concept.id,
+      autoPost: await autoPostFuer(track, options.origin, options.autoPost),
       // Der Sound wird weitergereicht, nicht bewertet. Ob er brauchbar ist,
       // kann diese Anwendung nicht entscheiden - sie hat keinen
       // Instagram-Zugang und weiss deshalb nicht einmal, ob hinter der ID ein
       // Zuschnitt oder ein vollstaendiger Song steckt. Sie gibt den Stand mit,
       // und wer Instagram erreicht, entscheidet.
-      soundAudioId: concept.soundAudioId,
-      soundTitle: concept.soundTitle,
-      soundStatus: concept.soundAudioId ? concept.soundStatus : null,
-      // Zeitplan und Knopf im Dashboard landen im selben Ordner. Er wird beim
-      // Anlegen festgehalten, damit ein Auftrag auch dann dort landet, wenn
-      // die Einstellung sich zwischen Anlegen und Render ändert.
-      driveFolderId: options.driveFolderId ?? viralOutputFolderId(track),
+      //
+      // Die eine Ausnahme: eine ID, die Instagram beim letzten Posten nicht
+      // aufloesen konnte. Die noch einmal mitzugeben hiesse, denselben
+      // Fehlschlag noch einmal zu bestellen.
+      ...soundFuerAuftrag,
+      // Der Ordner wird beim Anlegen festgehalten, damit ein Auftrag auch dann
+      // dort landet, wenn die Einstellung sich zwischen Anlegen und Render
+      // ändert. Der Tageslauf reicht seinen Ordner schon aufgelöst herein; für
+      // den Knopf im Dashboard (Herkunft "manual") gilt der eingestellte
+      // Handversuch-Ordner, sonst wie bisher die Liste "noch zu posten".
+      driveFolderId:
+        options.driveFolderId ??
+        (await ausgabeOrdnerId(track, artAusHerkunft(options.origin))) ??
+        viralOutputFolderId(track),
     },
   });
 
@@ -1614,12 +2574,33 @@ const DAILY_ANALYZE_LIMIT = 2;
  * und würde im Zeitplan das ganze Zeitfenster verbrauchen, bevor die virale
  * Sparte überhaupt an die Reihe kommt.
  */
-export async function planDailyJob(): Promise<string | null> {
+export async function planDailyJob(
+  /** Handversuch (Knopf): ausdrückliche Wahl, ob gepostet wird. Ohne Angabe gilt der Schalter der Sparte. */
+  posten?: boolean,
+): Promise<string | null> {
   const settings = await getDailySettings();
 
   if (!settings.enabled) {
     await logActivity("Tageslauf übersprungen - im Dashboard abgeschaltet.");
     return null;
+  }
+
+  // Overlay-Text (Video) und Bildunterschrift (Instagram) getrennt bestimmen:
+  // je "ki" (die KI formuliert) oder "eigene" (reihum aus der Liste).
+  let fixedHookText: string | undefined;
+  let neuerHookIndex = settings.hookIndex;
+  if (settings.hookMode === "eigene" && settings.hookTexts.length > 0) {
+    const w = waehleRotierend(settings.hookTexts, settings.hookIndex);
+    fixedHookText = w.wert;
+    neuerHookIndex = w.naechsterIndex;
+  }
+
+  let postCaption: string | null = null;
+  let neuerCaptionIndex = settings.captionIndex;
+  if (settings.captionMode === "eigene" && settings.captions.length > 0) {
+    const w = waehleRotierend(settings.captions, settings.captionIndex);
+    postCaption = w.wert;
+    neuerCaptionIndex = w.naechsterIndex;
   }
 
   // Die geltenden Vorgaben mitschreiben. Ohne sie lässt sich hinterher nicht
@@ -1628,9 +2609,8 @@ export async function planDailyJob(): Promise<string | null> {
   await logActivity(
     `Tageslauf gestartet. Vorgaben: ${settings.clipCount} Clips à ${settings.maxSecondsPerScene}s, ` +
       `Stil "${settings.textStyle}", Ton ${settings.videoVolume}, ` +
-      (settings.hookText
-        ? `fester Text über ${settings.hookText.split("\n").length} Zeilen`
-        : "Text wird neu formuliert") +
+      `Video-Text ${settings.hookMode === "eigene" ? "eigener (rotierend)" : "per KI"}, ` +
+      `Caption ${settings.captionMode === "eigene" ? "eigene (rotierend)" : "per KI"}` +
       (settings.themeHint ? `, Thema "${settings.themeHint}"` : "") +
       ".",
   );
@@ -1648,7 +2628,7 @@ export async function planDailyJob(): Promise<string | null> {
     clipCount: settings.clipCount,
     maxSecondsPerScene: settings.maxSecondsPerScene,
     themeHint: settings.themeHint || undefined,
-    fixedHookText: settings.hookText || undefined,
+    fixedHookText,
   });
 
   const job = await prisma.promoVideo.create({
@@ -1659,9 +2639,22 @@ export async function planDailyJob(): Promise<string | null> {
       origin: "scheduled",
       textStyle: settings.textStyle,
       fileTitle: composed.fileTitle || null,
+      // Eigene, rotierende Bildunterschrift (falls gewählt); sonst null -> beim
+      // Posten gilt wie bisher der KI-Titel.
+      postCaption,
       videoVolume: settings.videoVolume,
+      // Der im Dashboard gewählte Ordner für den Tageslauf; null lässt den
+      // bisherigen Standard gelten.
+      driveFolderId: await ausgabeOrdnerId("promo", "scheduled"),
+      autoPost: await autoPostFuer("promo", "scheduled", posten),
     },
   });
+
+  // Die Rotationszeiger fortschreiben, damit beim nächsten Lauf der jeweils
+  // nächste eigene Text/Caption an die Reihe kommt.
+  if (neuerHookIndex !== settings.hookIndex || neuerCaptionIndex !== settings.captionIndex) {
+    await merkeRotation(neuerHookIndex, neuerCaptionIndex);
+  }
 
   return job.id;
 }
@@ -1672,8 +2665,8 @@ export async function planDailyJob(): Promise<string | null> {
  * Das ist der Weg für den Knopf im Dashboard: dort wartet jemand auf das
  * Ergebnis und soll es am Ende derselben Anfrage sehen.
  */
-export async function runDailyJob(): Promise<string | null> {
-  const jobId = await planDailyJob();
+export async function runDailyJob(posten?: boolean): Promise<string | null> {
+  const jobId = await planDailyJob(posten);
   if (jobId) await processJob(jobId);
   return jobId;
 }

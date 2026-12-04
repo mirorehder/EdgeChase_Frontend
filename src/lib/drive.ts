@@ -222,7 +222,7 @@ export async function listSourceClips(
   for (const w of wurzeln) andereWurzeln.add(w.driveFolderId);
   // Der Ordner aus der Umgebung zählt weiterhin mit: die Promo-Sparte hat
   // keine Einträge in der Ordnertabelle und stünde sonst ungeschützt da.
-  for (const t of ["promo", "viral", "sports", "clothing"] as Track[]) {
+  for (const t of ["promo", "viral", "sports", "clothing", "coaching", "serie", "interaktion"] as Track[]) {
     if (t !== track) andereWurzeln.add(sourceFolderId(t));
   }
 
@@ -314,6 +314,44 @@ export async function downloadFileToPath(fileId: string, zielPfad: string): Prom
  *  für Rohclips gibt es downloadFileToPath. */
 export async function downloadFile(fileId: string): Promise<Buffer> {
   const drive = getDriveClient();
+  const res = await drive.files.get(
+    { fileId, alt: "media" },
+    { responseType: "arraybuffer" },
+  );
+  return Buffer.from(res.data as ArrayBuffer);
+}
+
+/**
+ * Zieht die Drive-Datei-ID aus dem, was in driveUrl gespeichert ist.
+ *
+ * Beim Upload legen wir den webViewLink ab - "https://drive.google.com/file/
+ * d/<ID>/view?usp=drivesdk". Fürs Nachladen (etwa um die öffentliche Kopie
+ * nachträglich anzulegen) brauchen wir die nackte ID daraus. Die üblichen
+ * Formen abgedeckt: ".../d/<ID>/...", "?id=<ID>", oder schon die nackte ID.
+ * Nichts Passendes → null, der Aufrufer entscheidet.
+ */
+export function driveFileIdAus(urlOderId: string | null | undefined): string | null {
+  const roh = (urlOderId ?? "").trim();
+  if (!roh) return null;
+  const ausPfad = /\/d\/([-\w]{20,})/.exec(roh);
+  if (ausPfad) return ausPfad[1];
+  const ausQuery = /[?&]id=([-\w]{20,})/.exec(roh);
+  if (ausQuery) return ausQuery[1];
+  if (/^[-\w]{20,}$/.test(roh)) return roh;
+  return null;
+}
+
+/**
+ * Lädt eine vom Tool selbst angelegte Ausgabedatei in den Speicher - über den
+ * OAuth-Client, der sie erzeugt hat.
+ *
+ * Warum nicht downloadFile (Dienstkonto): die fertigen Videos gehören dem
+ * Nutzer (OAuth-Upload), nicht dem Dienstkonto. Der OAuth-Bereich "drive.file"
+ * deckt genau die Dateien ab, die die App angelegt hat - also diese hier -,
+ * und ist damit der verlässliche Weg, sie zurückzuholen.
+ */
+export async function downloadOutputFile(fileId: string): Promise<Buffer> {
+  const drive = getWriteClient();
   const res = await drive.files.get(
     { fileId, alt: "media" },
     { responseType: "arraybuffer" },
@@ -421,6 +459,21 @@ function outputFolderSettings(track: Track): { name: string; pinned: string | nu
         name: process.env.DRIVE_CLOTHING_OUTPUT_FOLDER_NAME || "EdgeChase Clothing Reels",
         pinned: process.env.DRIVE_CLOTHING_OUTPUT_FOLDER_ID || null,
       };
+    case "coaching":
+      return {
+        name: process.env.DRIVE_COACHING_OUTPUT_FOLDER_NAME || "Coaching Videos",
+        pinned: process.env.DRIVE_COACHING_OUTPUT_FOLDER_ID || null,
+      };
+    case "serie":
+      return {
+        name: process.env.DRIVE_SERIE_OUTPUT_FOLDER_NAME || "Daily Serien",
+        pinned: process.env.DRIVE_SERIE_OUTPUT_FOLDER_ID || null,
+      };
+    case "interaktion":
+      return {
+        name: process.env.DRIVE_INTERAKTION_OUTPUT_FOLDER_NAME || "EdgeChase Interaktions-Reels",
+        pinned: process.env.DRIVE_INTERAKTION_OUTPUT_FOLDER_ID || null,
+      };
     default:
       return { name: env.driveOutputFolderName, pinned: env.driveOutputFolderId };
   }
@@ -429,7 +482,7 @@ function outputFolderSettings(track: Track): { name: string; pinned: string | nu
 /** Alle Zielordnernamen - sie dürfen beim Einlesen nicht als Quelle auftauchen. */
 function alleOutputFolderNames(): Set<string> {
   return new Set(
-    (["promo", "viral", "sports", "clothing"] as Track[])
+    (["promo", "viral", "sports", "clothing", "coaching", "serie", "interaktion"] as Track[])
       .map((t) => outputFolderSettings(t).name.toLowerCase()),
   );
 }

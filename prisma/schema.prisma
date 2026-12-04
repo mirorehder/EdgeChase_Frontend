@@ -24,7 +24,10 @@ datasource db {
 ///            und es zaehlt der Moment des Sprungs selbst.
 model Clip {
   id          String @id @default(cuid())
-  driveFileId String @unique
+  /// Eindeutig je Sparte, nicht global: dieselbe Datei kann in zwei Sparten
+  /// als eigener, unabhängig bearbeitbarer Clip stehen (z. B. Doc Meiro und
+  /// Coaching).
+  driveFileId String
   name        String
 
   /// "promo" oder "viral" - siehe oben.
@@ -65,6 +68,28 @@ model Clip {
   /// gar kein Trick vorkommt - nur Gehen, Anlauf oder Vorbereitung.
   stuntScore Float?
 
+  /// Nur die Reels-Sparten: was für ein Moment das ist - "trick" (gelungen),
+  /// "fail" (Sturz, Fehlversuch, Abbruch) oder "kein_moment".
+  ///
+  /// Getrennt von stuntScore, weil es zwei verschiedene Fragen sind: WIE STARK
+  /// wirkt der Moment, und WAS FÜR EINER ist es. Vorher gab es nur die
+  /// Bewertung, und der Analyse-Prompt setzte einen Fehlversuch darin auf 0.
+  /// Zusammen mit dem Filter "stuntScore >= 0.25" waren Fails damit nicht
+  /// selten, sondern unwählbar - aus dem Betrieb: "es werden praktisch nur
+  /// Parkour Bangers gewählt".
+  momentArt String?
+
+  /// Nur die Reels-Sparten: was NUR im gezeigten Fenster zu sehen ist.
+  ///
+  /// Getrennt von description, weil die den ganzen Clip beschreibt - und der
+  /// dauert oft eine halbe Minute, wovon rund eine Sekunde ins Video kommt.
+  /// Wird auf die lange Beschreibung ausgewählt, kann ein Clip wegen einer
+  /// Stelle gewählt werden, die im fertigen Video gar nicht vorkommt.
+  ///
+  /// Leer, solange ein Clip nicht neu analysiert wurde; dann gilt weiter die
+  /// lange Beschreibung.
+  momentDescription String?
+
   /// Nur Sparte "viral": der eigentliche Höhepunkt, in Millisekunden ab
   /// Clipbeginn - vom Absprung bis zur Landung.
   ///
@@ -74,6 +99,14 @@ model Clip {
   /// Landung), ohne den Clip neu auswerten zu müssen.
   highlightStartMs Int?
   highlightEndMs   Int?
+
+  /// Der eine Augenblick innerhalb des Fensters, auf den es ankommt - der
+  /// höchste Punkt, die Rotation, der Aufprall.
+  ///
+  /// Gebraucht, wenn der Trick länger dauert, als eine Einstellung zeigen darf:
+  /// ohne diesen Punkt wird ab dem Absprung geschnitten, und bei einem langen
+  /// Trick (Anlauf, Klettern, dann Salto) fällt die Landung hinten heraus.
+  peakMs Int?
 
   /// Bester Ausschnitt für die Verwendung (Millisekunden im Rohclip).
   startMs Int?
@@ -106,6 +139,7 @@ model Clip {
 
   @@index([apparelScore])
   @@index([lastUsedAt])
+  @@unique([driveFileId, track])
   @@index([track])
   @@index([rootFolderId])
 }
@@ -155,6 +189,15 @@ model PromoVideo {
   /// Wortlaut der Anweisung, aus der dieses Video entstanden ist - leer bei
   /// den automatischen Tageslaeufen.
   requestedVia String?
+
+  /// Worauf es bei der Clipauswahl ankam - die Regieanweisung.
+  ///
+  /// Getrennt von requestedVia, obwohl beides aus derselben Eingabe stammt:
+  /// requestedVia ist der Wortlaut fürs Protokoll ("6 Clips, möglichst
+  /// Stürze"), dieses Feld die daraus abgeleitete Vorgabe an die Auswahl
+  /// ("Stürze"). Nur so lässt sie sich später in ein Konzept übernehmen -
+  /// aus dem Fliesstext müsste man sie sonst wieder herauslesen.
+  themeHint String?
 
   /// Lautstaerke des Originaltons der Clips. 0 = stumm, 1 = unveraendert,
   /// darueber wird verstaerkt.
@@ -215,12 +258,60 @@ model PromoVideo {
 
   /// Instagram-Media-ID des geposteten Videos, sobald bekannt.
   ///
-  /// Wird von diesem Tool nicht gefüllt - das Posten läuft anderswo. Das
-  /// Feld existiert nur, damit eine spätere Auswertung ("welche Clips und
-  /// Hook-Texte laufen am besten?") die Kennzahlen einem konkreten Video
-  /// zuordnen kann.
+  /// Wird jetzt von der Posting-Automatik gefüllt (früher nur von der externen
+  /// Routine). postedAt ist zugleich die Grundlage der Taktung: woraus sich
+  /// ergibt, wie viele Videos heute schon draussen sind und wann das letzte
+  /// ging.
   postedMediaId String?
   postedAt      DateTime?
+
+  /// Der Sound, der WIRKLICH am Reel hängt (egal ob vom Konzept, aus der
+  /// Sound-Bibliothek oder aus dem Pool). Grundlage der Wartezeit: ein Sound
+  /// kommt in derselben Sparte nicht gleich wieder dran. Früher wurde der
+  /// gewählte Sound nirgends festgehalten.
+  postSoundAudioId  String?
+  postSoundTitle    String?
+  postSoundHerkunft String?
+
+  /// Öffentlich ladbarer Link zum fertigen Video im Remotion-Bucket.
+  ///
+  /// Instagram muss das Video von einer öffentlichen Adresse holen können; die
+  /// Drive-Ansicht (driveUrl) taugt dafür nicht. Beim Posten wird die Datei
+  /// deshalb in den ohnehin öffentlich lesbaren Bucket gespiegelt und hier ihr
+  /// Link festgehalten. Nach erfolgreichem Post darf die Kopie wieder weg.
+  publicUrl String?
+
+  /// Warum ein Post zuletzt fehlgeschlagen ist - fürs Dashboard.
+  postError String?
+
+  /// Feste Instagram-Bildunterschrift für dieses Video (nur Promo, wenn der
+  /// Nutzer eigene, rotierende Captions gewählt hat). Ist sie gesetzt, wird sie
+  /// beim Posten dem KI-Titel vorgezogen. Leer = wie bisher (KI-Titel/Hook).
+  postCaption String?
+
+  /// Wird dieses Video gleich nach dem Render gepostet?
+  ///
+  /// Erstellen und Posten sind ein einziger Ablauf. Der Wert wird beim Anlegen
+  /// festgehalten, nicht erst beim Posten nachgeschlagen: der Tageslauf setzt
+  /// ihn nach dem Schalter "Direkt posten" der Sparte, ein Handversuch nach
+  /// der Wahl des Nutzers. Ändert sich die Einstellung zwischen Anlegen und
+  /// Render, soll dieses Video trotzdem tun, was beim Anlegen galt.
+  autoPost Boolean @default(false)
+
+  /// Vor der Umstellung auf "Erstellen und Posten in einem Ablauf" entstanden
+  /// und noch nicht gepostet. Die Migration kennzeichnet sie einmalig; die
+  /// Automatik fasst sie nicht an. Gepostet werden sie nur von Hand.
+  altbestand Boolean @default(false)
+
+  /// Reservierung fürs Posten: gesetzt, solange ein Post läuft. Ein zweiter
+  /// Aufruf (Wiederholung, Doppelklick) sieht sie und lässt das Video in Ruhe,
+  /// sonst ginge es zweimal raus. Verfällt nach einigen Minuten, falls die
+  /// Ausführung abgebrochen wurde.
+  postClaimedAt DateTime?
+
+  /// Wie oft die Automatik dieses Video schon zu posten versucht hat. Nach drei
+  /// Fehlversuchen gibt sie auf, statt es jeden Tag erneut zu versuchen.
+  postAttempts Int @default(0)
 
   createdAt DateTime @default(now())
 
@@ -228,6 +319,7 @@ model PromoVideo {
   @@index([createdAt])
   @@index([track])
   @@index([origin])
+  @@index([track, postedAt])
 }
 
 /// Vorgaben für den täglichen Lauf. Genau eine Zeile mit fester ID, damit
@@ -236,9 +328,33 @@ model PromoVideo {
 model DailyConfig {
   id String @id @default("default")
 
-  /// Fester Text für das Overlay. Leer bedeutet: bei jedem Lauf neu
-  /// formulieren lassen.
+  /// Alt: fester Text für das Overlay. Durch hookMode/hookTexts abgelöst, bleibt
+  /// als Spalte erhalten (die Migration übernimmt den Wert in hookTexts).
   hookText String?
+
+  /// Nur Promo: woher der Video-Text (Overlay) kommt.
+  /// "ki"     - die KI formuliert ihn bei jedem Lauf neu.
+  /// "eigene" - reihum aus hookTexts.
+  hookMode String @default("ki")
+
+  /// Nur Promo: eigene Overlay-Texte, die reihum gewählt werden. JSON-Liste von
+  /// Zeichenketten; ein Eintrag darf mehrere Zeilen haben (Zeilenumbrüche gehen
+  /// ins Video).
+  hookTexts Json @default("[]")
+
+  /// Zeiger für die Rotation der Overlay-Texte (nächster Eintrag).
+  hookIndex Int @default(0)
+
+  /// Nur Promo: woher die Instagram-Bildunterschrift kommt.
+  /// "ki"     - aus dem KI-Titel (wie bisher).
+  /// "eigene" - reihum aus captions.
+  captionMode String @default("ki")
+
+  /// Nur Promo: eigene Bildunterschriften, reihum gewählt. JSON-Liste.
+  captions Json @default("[]")
+
+  /// Zeiger für die Rotation der Bildunterschriften.
+  captionIndex Int @default(0)
 
   /// "banner" oder "reference".
   textStyle String @default("banner")
@@ -299,12 +415,64 @@ model Concept {
   totalSeconds    Float
   secondsPerScene Float
 
-  /// Womit sich das Video inhaltlich befasst, in Stichworten.
+  /// Die Regieanweisung: worauf es bei der Clipauswahl ankommt.
+  ///
+  /// Freitext in eigenen Worten - "vor allem die schwarze Jacke", "möglichst
+  /// Stürze, keine sauberen Landungen", "grosse Höhe". Geht in die Auswahl
+  /// ein, steht aber NICHT im Bild; dafür ist hookText da.
+  ///
+  /// Stammt entweder aus dem Dialog ("6 Einstellungen, möglichst Stürze"),
+  /// aus der Auswertung eines Referenzvideos, oder wird von Hand eingetragen.
+  /// Leer heisst: die Auswahl richtet sich allein nach Bewertung, Rotation
+  /// und dem eingeblendeten Text.
   theme String?
+
+  /// Die Instagram-Bildunterschrift, die der Nutzer selbst für dieses Konzept
+  /// schreibt (Sparte "coaching": nie von der KI). Leer = bei Coaching wird der
+  /// Hook-Text als Caption genommen, bei den anderen Sparten gilt wie bisher
+  /// der KI-Titel. Wird beim Erzeugen des Videos in PromoVideo.postCaption
+  /// kopiert.
+  postCaption String?
+
+  // --- Serien mit Tageszähler (Sparte "serie") ----------------------------
+  //
+  // Text und Caption enthalten den Platzhalter {n}; bei jedem Video wird er
+  // durch die laufende Zahl ersetzt ("Day {n} of posting until Red Bull
+  // contacts me"). Jedes Konzept ist eine eigene Serie.
+
+  /// Die Zahl für das nächste Video. null = kein Serien-Konzept.
+  counterNext Int?
+
+  /// Läuft die Serie? Aus = es entsteht kein Tagesvideo, der Zähler steht.
+  serieAktiv Boolean @default(true)
+
+  /// Der Tag (Europe/Zurich, "YYYY-MM-DD"), an dem zuletzt ein Video erzeugt
+  /// wurde. Verhindert, dass dieselbe Serie am selben Tag zweimal zählt.
+  serieLastDay String?
 
   /// Beobachtungen zur Schrift, zu Farben und zur Platzierung - als
   /// Gedaechtnisstuetze, nicht maschinell ausgewertet.
   notes String?
+
+  // --- Fremdmaterial aus dem Referenzvideo --------------------------------
+  //
+  // Manche Konzepte leben davon, dass ein Ausschnitt des Originals 1:1 im
+  // Video erscheint - ein Meme, eine Filmszene, genau die Ballsport-Aufnahmen,
+  // die der Text ("One Ball") beschreibt. Erst danach übernehmen die eigenen
+  // Clips. Für solche Konzepte behalten wir das (kurze) Referenzvideo und
+  // spielen daraus im Render nur das benötigte Fenster ab; die einzelne
+  // Textphase trägt dann useReference/refStartMs/refEndMs.
+
+  /// Öffentliche Adresse des behaltenen Referenzvideos (im Render-Bucket unter
+  /// concept-refs/<id>). Nur gesetzt, wenn mindestens eine Phase Fremdmaterial
+  /// braucht; wird beim Löschen des Konzepts mitgelöscht. null = kein
+  /// Fremdmaterial, das Video entsteht rein aus eigenen Clips.
+  referenceVideoUrl String?
+
+  /// Manuelle Übersteuerung des Fremdmaterials, falls sich die Analyse unsicher
+  /// ist: "auto" folgt der Analyse (Phasen mit useReference), "an" erzwingt
+  /// Fremdmaterial, "aus" verbietet es (rein eigene Clips).
+  foreignMode String @default("auto")
 
   /// Wann zuletzt ein Video nach diesem Konzept entstanden ist. Grundlage der
   /// Rotation: das am längsten nicht verwendete Konzept kommt als nächstes.
@@ -369,7 +537,7 @@ model SourceFolder {
   id String @id @default(cuid())
 
   /// Die Ordner-ID aus der Drive-Adresse. Ordner-IDs sind keine Geheimnisse.
-  driveFolderId String @unique
+  driveFolderId String
 
   /// Wie der Ordner in Drive heisst. Wird beim Abgleich nachgeführt, damit ein
   /// Umbenennen in Drive im Dashboard ankommt.
@@ -397,11 +565,14 @@ model SourceFolder {
 
   createdAt DateTime @default(now())
 
+  /// Je Sparte eindeutig: derselbe Drive-Ordner darf in mehreren Sparten stehen,
+  /// jede mit eigenen Einstellungen.
+  @@unique([driveFolderId, track])
   @@index([track])
 }
 
 /// Der Zeitplan einer Sparte. Eine Zeile je Sparte, der Schlüssel ist die
-/// Sparte selbst ("viral", "sports", "clothing").
+/// Sparte selbst ("viral", "sports", "clothing", "coaching").
 ///
 /// Die Promo-Sparte hat ihren eigenen Satz Einstellungen (DailySettings) und
 /// steht deshalb nicht hier.
@@ -532,4 +703,241 @@ model InstagramMedia {
   sprache String
 
   aktualisiertAm DateTime @updatedAt
+}
+
+/// Ein von Hand gewählter Ausgabeordner in Drive - je Sparte und je Herkunft.
+///
+/// Bisher stand der Zielordner fest im Code und in Umgebungsvariablen: die
+/// Tageslaeufe gingen in einen Ordner, die Handversuche in einen anderen, und
+/// aendern liess sich das nur ueber Vercel. Damit die Posting-Routinen sauber
+/// getrennt aufgestellt werden koennen, waehlt der Nutzer die Ordner jetzt
+/// selbst im Dashboard.
+///
+/// Acht Zeilen sind moeglich: vier Sparten mal zwei Herkuenfte. Fehlt eine
+/// Zeile, gilt weiterhin der bisherige Standard - die Einstellung ist ein
+/// Zusatz, kein Zwang.
+model AusgabeOrdner {
+  /// Die Sparte: "promo", "viral", "sports", "clothing" oder "coaching".
+  track String
+
+  /// Woher das Video stammt, dessen Ablage hier geregelt wird:
+  /// "scheduled" (der taegliche Lauf) oder "manual" (im Dashboard oder per
+  /// Dialog ausgeloest). Genau die Zweiteilung, die auch die Videoliste zeigt.
+  kind String
+
+  /// Die Drive-Ordner-ID. Aus dem eingefuegten Link gezogen; nach ihr richtet
+  /// sich der Upload.
+  folderId String
+
+  /// Der angezeigte Name. Wird beim Speichern best-effort aus Drive geholt
+  /// (nur moeglich, wenn der Ordner fuer das Dienstkonto freigegeben ist),
+  /// laesst sich aber jederzeit von Hand ueberschreiben - er ist eine
+  /// Gedaechtnisstuetze, keine Pruefung.
+  folderName String @default("")
+
+  /// Der eingefuegte Link im Wortlaut, fuer den Verweis im Dashboard.
+  folderUrl String?
+
+  updatedAt DateTime @updatedAt
+
+  @@id([track, kind])
+}
+
+/// Der Posting-Zeitplan einer Sparte - wie oft und wann fertige Videos
+/// automatisch auf Instagram veröffentlicht werden.
+///
+/// Getrennt von TrackSchedule: der plant die ERZEUGUNG von Videos, dieser ihre
+/// VERÖFFENTLICHUNG. Beides kann verschieden getaktet sein - man erzeugt
+/// vielleicht drei Edits am Morgen und postet sie über den Tag verteilt.
+///
+/// Fehlt die Zeile, ist die Automatik für die Sparte aus - dann passiert nichts
+/// von selbst, genau wie bisher.
+model PostZeitplan {
+  /// Die Sparte: "promo", "viral", "sports", "clothing" oder "coaching".
+  id String @id
+
+  /// Steht das auf false, postet die Sparte nichts automatisch.
+  enabled Boolean @default(false)
+
+  /// Wie viele Videos pro Tag höchstens gepostet werden.
+  postsPerDay Int @default(1)
+
+  /// Frühester und spätester Zeitpunkt am Tag (Minuten seit Mitternacht, UTC).
+  /// Ausserhalb des Fensters wird nicht gepostet - so landet nichts nachts.
+  fensterVonMin Int @default(480)
+  fensterBisMin Int @default(1260)
+
+  /// Mindestabstand zwischen zwei Posts derselben Sparte, in Minuten. Verhindert,
+  /// dass ein Pinger, der oft anklopft, mehrere Videos hintereinander rauswirft.
+  minAbstandMin Int @default(120)
+
+  /// Werden die Videos als Trial-Reel gepostet (nur an Nicht-Follower zum Test)?
+  alsTrialReel Boolean @default(true)
+
+  /// Aus welcher Herkunft gepostet wird: "scheduled" (nur Tageslauf-Videos),
+  /// "manual" (nur Handversuche) oder "beliebig". Meist sollen nur die
+  /// Tageslauf-Videos automatisch raus, die Handversuche nicht.
+  quelle String @default("scheduled")
+
+  /// Hashtags fürs Reel - werden hinter die Caption gehängt.
+  ///
+  /// Frei geschriebene Zeichenkette, im Dashboard mit Rauten oder ohne
+  /// eintragbar; das Anzeige-Format wird beim Anhängen sauber gemacht (jedes
+  /// Wort bekommt genau eine Raute). Fünf Stück sind der Richtwert; erzwungen
+  /// wird die Anzahl nicht.
+  hashtags String @default("")
+
+  /// Feste Uhrzeiten (Schweizer Zeit), zu denen gepostet wird.
+  ///
+  /// Kommagetrennte Liste im Format "HH:MM" (z.B. "17:00,20:00"). Ist das Feld
+  /// gefuellt, gelten AUSSCHLIESSLICH diese Uhrzeiten - fensterVonMin,
+  /// fensterBisMin und minAbstandMin werden dann ignoriert. Bei jedem
+  /// Pinger-Aufruf wird geprueft, ob heute eine geplante Uhrzeit erreicht ist,
+  /// zu der noch nichts gepostet wurde. Die tatsaechliche Post-Zeit liegt
+  /// zwischen der geplanten Uhrzeit und dem naechsten Pinger-Klopfer.
+  ///
+  /// Leer = alte Betriebsart mit Fenster und Mindestabstand.
+  postingTimes String @default("")
+
+  /// Trend-Sound-Pool: wird gezogen, wenn ein Video keinen eigenen Sound hat.
+  ///
+  /// Format: JSON-Liste [{ audioId, titel, tags? }]. Der Nutzer trägt im
+  /// Dashboard Instagram-Sound-Links ein (die eingelesene ID plus einen
+  /// optionalen Namen zur Wiedererkennung); "tags" hält die Stimmungs-/Genre-
+  /// Merkmale des Sounds (Schlüssel aus dem SoundTag-Katalog). Beim Posten wird
+  /// aus den Sounds gewählt, deren Tags zur Sparten-Auswahl (soundTags) passen.
+  /// Ohne Pool und ohne eigenen Sound wird das Video NICHT gepostet - stumme
+  /// Reels sind ausgeschlossen.
+  trendSounds Json @default("[]")
+
+  /// Die für diese Sparte gewählten Stimmungs-/Genre-Tags (Schlüssel aus dem
+  /// SoundTag-Katalog), als JSON-Liste. Ist sie gesetzt, kommen für diese
+  /// Sparte nur Pool-Sounds infrage, deren eigene Tags mindestens einen dieser
+  /// Tags treffen. Leer = keine Einschränkung (der ganze Pool zählt).
+  soundTags Json @default("[]")
+
+  updatedAt DateTime @updatedAt
+}
+
+/// Der GLOBALE Katalog der Stimmungs- und Genre-Tags, mit denen sich Sounds
+/// beschreiben lassen ("aggressiv", "episch", "Hip-Hop/Trap", ...).
+///
+/// Bewusst genau eine gemeinsame Liste für alle vier Sparten: fügt der Nutzer
+/// im Dashboard einen Tag hinzu oder entfernt einen, ändert sich damit die
+/// Auswahl in JEDER Sparte. Welche dieser Tags eine Sparte tatsächlich nutzt,
+/// steht getrennt an der Sparte (PostZeitplan.soundTags) - der Katalog liefert
+/// nur die möglichen Tags.
+model SoundTag {
+  id String @id @default(cuid())
+
+  /// Stabiler Schlüssel (Slug), unter dem der Tag an Sounds und Sparten
+  /// referenziert wird - z.B. "episch". Wird aus dem Label abgeleitet und
+  /// bleibt gleich, auch wenn das Label später umbenannt wird.
+  key String @unique
+
+  /// Anzeigename im Dashboard, z.B. "Episch" oder "Hip-Hop/Trap".
+  label String
+
+  /// "stimmung" (Adjektiv/Energie) oder "genre". Nur zur Gruppierung in der
+  /// Oberfläche; für den Abgleich sind alle Tags gleichwertig.
+  kind String @default("stimmung")
+
+  /// Reihenfolge in der Auswahl.
+  sortIndex Int @default(0)
+
+  createdAt DateTime @default(now())
+}
+
+/// Protokoll jeder Prüfung der Posting-Automatik - was der Pinger bei jedem
+/// Anklopfen für eine Sparte entschieden hat.
+///
+/// Warum eine eigene Tabelle und nicht das allgemeine ActivityLog: bisher
+/// hinterliess ein Lauf, der NICHTS zu posten fand, keine Spur. Damit war von
+/// aussen nicht zu unterscheiden, ob der Pinger gar nicht lief, ob es kein
+/// postbares Video gab oder ob die Uhrzeit noch nicht erreicht war - genau die
+/// Frage, die "um 10:00 wurde nichts gepostet" aufwirft. Diese Tabelle hält
+/// den Ausgang jeder Prüfung fest, auch den ergebnislosen.
+///
+/// Aufeinanderfolgende gleiche Ergebnisse derselben Sparte werden zu einer
+/// Zeile zusammengefasst (nur ihr Zeitstempel wandert mit), damit ein
+/// stündlich klopfender Pinger vor der ersten Post-Uhrzeit nicht Dutzende
+/// gleicher "noch nicht fällig"-Zeilen erzeugt. Ein tatsächlicher Post bekommt
+/// immer eine eigene Zeile.
+model PostLauf {
+  id String @id @default(cuid())
+
+  /// Wann diese Prüfung stattfand (bei zusammengefassten Zeilen: die letzte).
+  at DateTime @default(now())
+
+  /// Die Sparte: "promo", "viral", "sports", "clothing" oder "coaching".
+  track String
+
+  /// Wurde tatsächlich gepostet?
+  gepostet Boolean @default(false)
+
+  /// Warum nicht gepostet wurde (bzw. der Hinweis beim Trockenlauf). Leer bei
+  /// einem erfolgreichen Post.
+  grund String?
+
+  /// Instagram-Media-ID bei einem erfolgreichen Post.
+  mediaId String?
+
+  /// Titel des betroffenen Videos, soweit bekannt - fürs Dashboard.
+  videoTitel String?
+
+  @@index([at])
+  @@index([track, at])
+}
+
+/// Die Sound-Bibliothek: frische, bewertete Kandidaten aus Instagrams
+/// Audio-Katalog. Sie wird täglich automatisch aufgefüllt; die Posting-
+/// Automatik wählt daraus den Sound, der am besten zum Video passt.
+model SoundBibliothek {
+  audioId String @id
+
+  titel     String
+  kuenstler String?
+  dauerMs   Int
+  /// "original_sound" (Reels-tauglich, beginnt am Hook) oder "music".
+  typ       String  @default("original_sound")
+  /// Alter des Sounds in Tagen (aus der Katalog-Adresse gelesen), falls bekannt.
+  alterTage Int?
+
+  ersterFundAt     DateTime @default(now())
+  /// Zuletzt im Katalog gesehen. Lange nicht mehr gesehen = kein Trend mehr.
+  zuletztGesehenAt DateTime @default(now())
+
+  /// "aktiv", "gesperrt" (bei Instagram nicht verwendbar) oder "veraltet".
+  status     String  @default("aktiv")
+  sperrGrund String?
+  /// Wie oft die Prüfung vor dem Posten für diesen Sound scheiterte.
+  fehlversuche Int   @default(0)
+
+  /// Bewertung durch Gemini aus dem Audio selbst.
+  bewertetAt       DateTime?
+  /// 0..1: wie aggressiv / pushend / treibend.
+  druck            Float?
+  /// 0..1: wie stark der Sound ab Sekunde 0 einsetzt (kein ruhiges Intro).
+  startStaerke     Float?
+  /// Weihnachten, Sommerhit-Saison etc. - nicht ganzjährig einsetzbar.
+  saisonal         Boolean  @default(false)
+  /// false = ungeeignet (Gesang mit Text über dem Video, Podcast, Geräusch ...).
+  tauglich         Boolean?
+  vibeTags         String[]
+  vibeBeschreibung String?
+
+  /// Zu welchem viralen Lied der Sound gehoert ("Titel - Kuenstler"), wenn er
+  /// ueber die Suche nach einem aktuell viralen Lied gefunden wurde.
+  viralLied String?
+
+  /// Platz in der Trend-Liste beim letzten Zufluss (1 = ganz vorne). null =
+  /// kam nicht aus der Trend-Liste (z. B. Stichwortsuche) und gilt als wenig bekannt.
+  trendRang Int?
+
+  /// Dein Urteil: "gut" (bevorzugt, dient Gemini als Vorbild), "schlecht"
+  /// (wird nie mehr verwendet, dient Gemini als Gegenbeispiel) oder null.
+  urteil   String?
+  urteilAt DateTime?
+
+  @@index([status, zuletztGesehenAt])
 }

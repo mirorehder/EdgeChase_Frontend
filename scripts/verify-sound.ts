@@ -113,6 +113,29 @@ async function main() {
   pruefe("offen: warnt vor dem Intro", offeneBeilage.hinweis.includes("Intro"), true);
   pruefe("offen: nennt get_audio_metadata", offeneBeilage.hinweis.includes("get_audio_metadata"), true);
 
+  // Ohne Kennung und Adresse steht in der Datei keine Rueckmeldung - lieber
+  // gar keine als eine erfundene.
+  pruefe("ohne Kennung keine Rückmeldung", offeneBeilage.rueckmeldung, null);
+  pruefe("und kein Hinweis darauf", offeneBeilage.hinweis.includes("unauffindbar"), false);
+
+  const mitRueckweg = beilageBauen(
+    "a.mp4",
+    "123",
+    "Outro - M83",
+    "Mauersprung",
+    "geprueft",
+    "konzept-42",
+    "https://example.vercel.app",
+  );
+  pruefe("Kennung liegt bei", mitRueckweg.konzept_id, "konzept-42");
+  pruefe(
+    "Rückmeldeadresse liegt bei",
+    mitRueckweg.rueckmeldung,
+    "https://example.vercel.app/api/concepts/konzept-42/sound",
+  );
+  pruefe("der Hinweis erklärt den Fall", mitRueckweg.hinweis.includes("unauffindbar"), true);
+  pruefe("und nennt den Trend-Sound als Ausweg", mitRueckweg.hinweis.includes("Trend-Sound"), true);
+
   console.log("\n6. Die Route, an echter Datenbank und echtem HTTP");
   await prisma.concept.deleteMany({ where: { title: { startsWith: "PRUEF-SOUND" } } });
   const konzept = await prisma.concept.create({
@@ -201,6 +224,38 @@ async function main() {
   pruefe("Konzept am Auftrag", auftrag.conceptId, konzept.id);
 
   await prisma.promoVideo.delete({ where: { id: auftrag.id } });
+
+  console.log("\n8. Eine Sound-ID, die Instagram nicht mehr kennt");
+  // Aus dem Betrieb: beim Test liess sich die hinterlegte audio_id nicht
+  // aufloesen - vermutlich ein Original-Sound, der fuer Unternehmenskonten
+  // gesperrt ist. Bisher merkte das nur die Posting-Routine, und das Konzept
+  // behielt die tote ID.
+  const tot = await setzen({
+    audioId: "354553290259617",
+    status: "unauffindbar",
+    note: "get_audio_metadata liefert nichts zu dieser ID",
+  });
+  pruefe("Stand wird angenommen", tot.status, 200);
+  pruefe("Stand: unauffindbar", tot.daten.soundStatus, "unauffindbar");
+  pruefe("die ID bleibt sichtbar", tot.daten.soundAudioId, "354553290259617");
+
+  const toterStand = await prisma.concept.findUnique({ where: { id: konzept.id } });
+  // Entscheidend: die Art steht weiterhin auf "original_sound" - ohne eigene
+  // Abfrage waere dieser Sound damit "verwendbar" und wuerde weiter angehaengt.
+  pruefe("die Art steht noch auf Zuschnitt", toterStand!.soundKind, "original_sound");
+  pruefe("trotzdem nicht mehr verwendbar", istVerwendbar(toterStand!), false);
+  pruefe(
+    "das Dashboard sagt, was zu tun ist",
+    soundBeschriftung(toterStand!).includes("anderen Link"),
+    true,
+  );
+
+  // Wer im Dashboard von Hand denselben Link noch einmal speichert, will es
+  // erneut versucht haben - der Stand faellt zurueck auf "offen".
+  const nochmal = await setzen({ url: "https://www.instagram.com/reels/audio/354553290259617/" });
+  pruefe("erneutes Speichern von Hand", nochmal.status, 200);
+  pruefe("setzt den Stand zurück", nochmal.daten.soundStatus, "offen");
+
   await prisma.concept.delete({ where: { id: konzept.id } });
 
   console.log(fehler === 0 ? "\nAlles wie erwartet." : `\n${fehler} Abweichung(en).`);

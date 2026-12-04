@@ -14,6 +14,8 @@
   --viral: #f5643c;
   --sports: #3ecf8e;
   --clothing: #c084fc;
+  --coaching: #f59e0b;
+  --serie: #38bdf8;
 }
 
 * {
@@ -149,6 +151,8 @@ tr:last-child td {
 .status-done { background: rgba(62, 207, 142, 0.15); color: var(--ok); }
 .status-rendering, .status-queued { background: rgba(245, 166, 35, 0.15); color: var(--warn); }
 .status-failed { background: rgba(239, 68, 68, 0.15); color: var(--err); }
+.daily .post-automatik { margin-top: 20px; }
+.status-alt { background: rgba(138, 143, 153, 0.18); color: var(--muted); }
 
 .clip-list {
   color: var(--muted);
@@ -268,6 +272,150 @@ tr:last-child td {
 
 .log-error {
   color: var(--err);
+}
+
+/* Posting-Übersicht: was automatisch gepostet wurde und was die Automatik
+   zuletzt geprüft hat. Bewusst nah am Log-Stil, es ist dieselbe Art Liste. */
+.post-historie {
+  margin: 28px 0 8px;
+}
+
+.post-historie h2 {
+  margin-bottom: 10px;
+}
+
+.historie-unter {
+  margin: 22px 0 8px;
+  font-size: 14px;
+  color: var(--muted);
+}
+
+.empty-state.small {
+  font-size: 13px;
+  padding: 12px 0;
+}
+
+.historie-liste,
+.lauf-liste {
+  list-style: none;
+  margin: 0;
+  padding: 12px 14px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  font-size: 13px;
+}
+
+.lauf-liste {
+  max-height: 240px;
+  overflow-y: auto;
+}
+
+.historie-zeile,
+.lauf-liste li {
+  display: flex;
+  gap: 12px;
+  padding: 8px 0;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+  line-height: 1.45;
+}
+
+.historie-zeile:last-child,
+.lauf-liste li:last-child {
+  border-bottom: none;
+}
+
+.historie-zeit,
+.lauf-zeit {
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+  min-width: 118px;
+}
+
+.historie-mitte {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.historie-titel {
+  font-weight: 600;
+}
+
+.historie-titel a {
+  color: inherit;
+  text-decoration: none;
+  border-bottom: 1px solid var(--border);
+}
+
+.historie-titel a:hover {
+  border-bottom-color: var(--accent);
+}
+
+.historie-details {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+/* Ein tatsächlich geposteter Lauf hebt sich vom „nichts zu tun“ ab - so
+   springt in der Prüfliste sofort ins Auge, wann wirklich etwas rausging. */
+.lauf-post .lauf-text {
+  color: var(--ok);
+}
+
+.lauf-leer .lauf-text {
+  color: var(--muted);
+}
+
+/* Promo: Auswahl KI vs. eigene Captions + Listeneditor. */
+.caption-block {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border);
+}
+
+.caption-titel {
+  font-weight: 600;
+  font-size: 14px;
+}
+
+.radio-row {
+  display: flex;
+  gap: 18px;
+  flex-wrap: wrap;
+}
+
+.radio-row .schalter {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 6px;
+}
+
+.caption-liste {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.caption-zeile {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+}
+
+.caption-zeile textarea {
+  flex: 1;
+}
+
+button.klein {
+  padding: 4px 10px;
+  font-size: 13px;
+  align-self: flex-start;
 }
 
 .chat {
@@ -622,6 +770,26 @@ tr:last-child td {
   --accent: var(--viral);
 }
 
+.sparte-coaching.aktiv {
+  color: var(--text);
+  border-color: var(--coaching);
+  background: color-mix(in srgb, var(--coaching) 12%, var(--surface));
+}
+
+.sparte-inhalt-coaching {
+  --accent: var(--coaching);
+}
+
+.sparte-serie.aktiv {
+  color: var(--text);
+  border-color: var(--serie);
+  background: color-mix(in srgb, var(--serie) 12%, var(--surface));
+}
+
+.sparte-inhalt-serie {
+  --accent: var(--serie);
+}
+
 .sparte-inhalt-sports {
   --accent: var(--sports);
 }
@@ -654,7 +822,8 @@ tr:last-child td {
 
   .tableiste {
     display: grid;
-    grid-template-columns: repeat(4, 1fr);
+    grid-auto-flow: column;
+    grid-auto-columns: 1fr;
     position: fixed;
     left: 0;
     right: 0;
@@ -733,6 +902,12 @@ tr:last-child td {
   }
   .tab-sports.aktiv {
     color: var(--sports);
+  }
+  .tab-serie.aktiv {
+    color: var(--serie);
+  }
+  .tab-coaching.aktiv {
+    color: var(--coaching);
   }
   .tab-clothing.aktiv {
     color: var(--clothing);
@@ -919,6 +1094,149 @@ tr:last-child td {
   display: flex;
   flex-direction: column;
   gap: 2px;
+}
+
+/* Trend-Sound-Pool: Liste der eingetragenen Sounds. */
+.trend-pool {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.trend-pool-liste {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.trend-pool-liste li {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 6px 10px;
+  border: 1px solid var(--line, rgba(255, 255, 255, 0.08));
+  border-radius: 6px;
+}
+
+.trend-pool-titel {
+  flex: 1;
+  min-width: 140px;
+}
+
+/* Ein Kontrollkästchen mit Beschriftung in einer Zeile. Höhere Spezifität als
+   die Grid-Regel für .clip-editor label, sonst steht der Haken über dem Text. */
+.clip-editor label.schalter {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 8px;
+}
+
+.clip-editor label.schalter input {
+  width: auto;
+  margin: 0;
+  flex: none;
+}
+
+/* Der Ausgabeordner-Block innerhalb einer Videogruppe. */
+.ausgabe-ordner {
+  padding: 10px 12px;
+  margin: 4px 0 10px;
+  border: 1px dashed var(--line, rgba(255, 255, 255, 0.12));
+  border-radius: 8px;
+}
+
+.ausgabe-zeile {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.ausgabe-zeile > .video-label {
+  margin-right: 2px;
+}
+
+/* --- Sound-Stimmungs-/Genre-Tags -------------------------------------- */
+
+/* Ein Sound-Eintrag im Pool hat jetzt zwei Zeilen: Kopf (Titel/Knöpfe) und
+   darunter seine Tags. Deshalb Spalte statt der Standard-Zeile für <li>. */
+.trend-pool-liste li.trend-pool-eintrag {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.trend-pool-kopf {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tag-gruppe {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.tag-wahl {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tag-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+/* Ein Tag-Chip. Im Katalog-Editor mit Entfernen-Kreuz, in der Auswahl als
+   an-/abwählbarer Knopf (.wahl). */
+.tag-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 10px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.6;
+}
+
+.tag-chip button {
+  all: unset;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 12px;
+  padding: 0 2px;
+}
+
+.tag-chip button:hover {
+  color: var(--err);
+}
+
+/* Auswahl-Variante: der ganze Chip ist ein Knopf. */
+.tag-chip.wahl {
+  cursor: pointer;
+}
+
+.tag-chip.wahl.an {
+  border-color: var(--accent);
+  background: color-mix(in srgb, var(--accent) 18%, var(--surface));
+  color: var(--text);
+}
+
+/* Der Ändern/Festlegen-Knopf rückt ans Ende der Zeile. */
+.ausgabe-zeile > button {
+  margin-left: auto;
 }
 
 .video-label {

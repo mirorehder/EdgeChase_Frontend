@@ -1,7 +1,9 @@
 import { NextRequest } from "next/server";
 import { prisma } from "./db";
 import { env } from "./env";
+import { logActivity } from "./activity";
 import { nextQueuedJobId } from "./pipeline";
+import { erlaubteTrackKeys, type Track } from "./trackClient";
 
 /**
  * Stösst die Verarbeitung eines Auftrags in einer eigenen Ausführung an.
@@ -18,19 +20,115 @@ import { nextQueuedJobId } from "./pipeline";
  */
 const ANSTOSS_MS = 1500;
 
-export async function dispatchJob(jobId: string, baseUrl: string): Promise<void> {
-  const url = `${baseUrl}/api/jobs/${jobId}/process`;
+/**
+ * Schickt den Anstoss ab und meldet im Protokoll, wenn er abgelehnt wird.
+ *
+ * Früher wurde jede Antwort verschluckt: lehnte die Plattform den Selbstaufruf
+ * ab (etwa mit 401 durch den Deployment-Schutz oder ein falsches Secret),
+ * blieb der Auftrag still auf "wartet" stehen, ohne dass irgendwo ein Grund
+ * stand. Eine abgelehnte Antwort kommt schnell und fällt in das Anstoss-
+ * Fenster; ein laufender Render antwortet erst am Ende und bleibt unbemerkt.
+ *
+ * Ist der Automatisierungs-Bypass von Vercel aktiv (VERCEL_AUTOMATION_BYPASS_SECRET,
+ * setzt Vercel selbst), geht er mit, damit der Deployment-Schutz den
+ * Selbstaufruf nicht abfängt.
+ */
+async function anstossen(url: string, videoId?: string): Promise<void> {
+  const headers: Record<string, string> = { "x-api-key": env.cronSecret };
+  const bypass = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
+  if (bypass) headers["x-vercel-protection-bypass"] = bypass;
 
-  const anfrage = fetch(url, {
-    method: "POST",
-    headers: { "x-api-key": env.cronSecret },
-  }).catch(() => {
-    // Der Auftrag bleibt dann auf "wartet" stehen und wird beim nächsten Lauf
-    // oder von Hand nachgeholt - ein verlorener Anstoss darf den Aufrufer
-    // nicht zu Fall bringen.
-  });
+  const anfrage = fetch(url, { method: "POST", headers })
+    .then(async (res) => {
+      if (!res.ok) {
+        await logActivity(
+          `Anstoss abgelehnt: HTTP ${res.status} von ${new URL(url).pathname}. ` +
+            (res.status === 401
+              ? "Prüfe CRON_SECRET und den Deployment-Schutz (Vercel Authentication) des Projekts."
+              : "Der Auftrag bleibt auf \"wartet\"."),
+          { level: "error", videoId },
+        ).catch(() => {});
+      }
+    })
+    .catch(async (err) => {
+      await logActivity(
+        `Anstoss nicht abgeschickt: ${err instanceof Error ? err.message : String(err)}`,
+        { level: "error", videoId },
+      ).catch(() => {});
+    });
 
   await Promise.race([anfrage, new Promise((r) => setTimeout(r, ANSTOSS_MS))]);
+}
+
+/** Stoesst die taegliche Auffuellung der Sound-Bibliothek in eigener Ausfuehrung an. */
+export async function dispatchSoundRefresh(baseUrl: string): Promise<void> {
+  await anstossen(`${baseUrl}/api/sounds/refresh`);
+}
+
+/** So oft wird ein Auftrag angestossen, bis er nachweislich uebernommen wurde. */
+const ANSTOSS_VERSUCHE = 3;
+/** So lange wird nach jedem Anstoss auf die Uebernahme gewartet. */
+const UEBERNAHME_WARTEN_MS = 12_000;
+const UEBERNAHME_TAKT_MS = 2_000;
+
+/**
+ * Hat die Ausfuehrung hinter dem Anstoss den Auftrag uebernommen?
+ *
+ * Sie traegt sich beim Start als "rendering" mit frischem Zeitstempel ein. Das
+ * ist der einzige Beweis, dass der Anstoss wirklich angekommen ist - die
+ * Antwort auf die Anfrage abzuwarten geht nicht, sie kommt erst nach dem
+ * Render. Fertig oder gescheitert zaehlt ebenfalls als uebernommen.
+ */
+async function wurdeUebernommen(jobId: string): Promise<boolean> {
+  const bis = Date.now() + UEBERNAHME_WARTEN_MS;
+  while (true) {
+    const job = await prisma.promoVideo.findUnique({
+      where: { id: jobId },
+      select: { status: true, claimedAt: true },
+    });
+    if (!job) return true; // nichts mehr anzustossen
+    if (job.status === "done" || job.status === "failed") return true;
+    if (
+      job.status === "rendering" &&
+      job.claimedAt &&
+      Date.now() - job.claimedAt.getTime() < RENDER_LEBT_MS
+    ) {
+      return true;
+    }
+    if (Date.now() >= bis) return false;
+    await new Promise((r) => setTimeout(r, UEBERNAHME_TAKT_MS));
+  }
+}
+
+/**
+ * Stoesst die Verarbeitung eines Auftrags an und prueft, dass sie wirklich
+ * begonnen hat; sonst wird erneut angestossen.
+ *
+ * Frueher wurde die Anfrage abgeschickt und vergessen. Ging sie verloren, blieb
+ * der Auftrag auf "wartet" stehen - ohne Eintrag im Protokoll, und erst ein
+ * Aufruf des Dashboards (oder ein externer Pinger) holte ihn wieder. Jetzt sieht
+ * der Aufrufer selbst nach, und scheitert es dreimal, steht das im Protokoll.
+ */
+export async function dispatchJob(jobId: string, baseUrl: string): Promise<void> {
+  for (let versuch = 1; versuch <= ANSTOSS_VERSUCHE; versuch++) {
+    await anstossen(`${baseUrl}/api/jobs/${jobId}/process`, jobId);
+    if (await wurdeUebernommen(jobId).catch(() => true)) return;
+  }
+  const job = await prisma.promoVideo
+    .findUnique({ where: { id: jobId }, select: { track: true } })
+    .catch(() => null);
+  await logActivity(
+    `Auftrag wurde nach ${ANSTOSS_VERSUCHE} Anstoessen nicht uebernommen - er bleibt auf "wartet".`,
+    { level: "error", videoId: jobId, track: (job?.track as Track | undefined) ?? undefined },
+  ).catch(() => {});
+}
+
+/**
+ * Stösst das Posten eines fertig gerenderten Videos in einer eigenen Ausführung
+ * an - mit eigenen 300 Sekunden, unabhängig vom Render des nächsten Auftrags.
+ */
+export async function dispatchPost(jobId: string, baseUrl: string): Promise<void> {
+  await anstossen(`${baseUrl}/api/jobs/${jobId}/auto-post`, jobId);
 }
 
 /**
@@ -82,8 +180,14 @@ const WIEDERBELEBUNG_BIS_MS = 2 * 60 * 60 * 1000;
 export async function weckeWartende(baseUrl: string): Promise<string | null> {
   const jetzt = Date.now();
 
+  // EdgeChase und Doc Meiro teilen sich eine Datenbank: jede App fasst nur die
+  // Auftraege ihrer eigenen Sparten an. Sonst rendert und - schlimmer - postet
+  // die falsche App ein fremdes Video auf ihr eigenes Konto.
+  const eigene = { in: erlaubteTrackKeys() };
+
   const laeuft = await prisma.promoVideo.findFirst({
     where: {
+      track: eigene,
       status: "rendering",
       claimedAt: { gt: new Date(jetzt - RENDER_LEBT_MS) },
     },
@@ -95,6 +199,7 @@ export async function weckeWartende(baseUrl: string): Promise<string | null> {
   // blockieren im Dashboard die Anzeige mit einem Status, der nicht stimmt.
   const abgebrochen = await prisma.promoVideo.findMany({
     where: {
+      track: eigene,
       status: "rendering",
       OR: [{ claimedAt: null }, { claimedAt: { lt: new Date(jetzt - RENDER_LEBT_MS) } }],
     },
@@ -121,7 +226,7 @@ export async function weckeWartende(baseUrl: string): Promise<string | null> {
   }
 
   const wartend = await prisma.promoVideo.findFirst({
-    where: { status: "queued", createdAt: { lt: new Date(jetzt - VERWAIST_AB_MS) } },
+    where: { track: eigene, status: "queued", createdAt: { lt: new Date(jetzt - VERWAIST_AB_MS) } },
     orderBy: { createdAt: "asc" },
     select: { id: true },
   });
@@ -140,6 +245,7 @@ export async function weckeWartende(baseUrl: string): Promise<string | null> {
 export async function starteWartende(baseUrl: string): Promise<string | null> {
   const laeuft = await prisma.promoVideo.findFirst({
     where: {
+      track: { in: erlaubteTrackKeys() },
       status: "rendering",
       claimedAt: { gt: new Date(Date.now() - RENDER_LEBT_MS) },
     },

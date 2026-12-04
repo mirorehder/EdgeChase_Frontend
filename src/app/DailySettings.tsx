@@ -1,9 +1,16 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+
+type TextQuelle = "ki" | "eigene";
 
 interface Settings {
-  hookText: string;
+  hookMode: TextQuelle;
+  hookTexts: string[];
+  hookIndex: number;
+  captionMode: TextQuelle;
+  captions: string[];
+  captionIndex: number;
   textStyle: "banner" | "reference";
   clipCount: number;
   maxSecondsPerScene: number;
@@ -12,7 +19,59 @@ interface Settings {
   enabled: boolean;
 }
 
-export function DailySettings() {
+/**
+ * Editor für eine rotierende Textliste (eigene Overlay-Texte bzw. Captions).
+ * Jeder Eintrag ist ein eigenes Textfeld; leere werden beim Speichern verworfen.
+ */
+function TextListe({
+  werte,
+  onChange,
+  platzhalter,
+  zeilen = 2,
+}: {
+  werte: string[];
+  onChange: (w: string[]) => void;
+  platzhalter: string;
+  zeilen?: number;
+}) {
+  const liste = werte.length ? werte : [""];
+  return (
+    <div className="caption-liste">
+      {liste.map((wert, i) => (
+        <div key={i} className="caption-zeile">
+          <textarea
+            rows={zeilen}
+            value={wert}
+            placeholder={platzhalter}
+            onChange={(e) => {
+              const next = [...liste];
+              next[i] = e.target.value;
+              onChange(next);
+            }}
+          />
+          <button
+            type="button"
+            className="secondary klein"
+            aria-label="Eintrag entfernen"
+            onClick={() => onChange(liste.filter((_, j) => j !== i))}
+          >
+            ✕
+          </button>
+        </div>
+      ))}
+      <button type="button" className="secondary klein" onClick={() => onChange([...liste, ""])}>
+        + Eintrag
+      </button>
+    </div>
+  );
+}
+
+export function DailySettings({
+  postEinstellungen,
+}: {
+  /** Die Posting-Einstellungen der Sparte - ein Teil dieses Abschnitts. */
+  postEinstellungen?: ReactNode;
+}) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [open, setOpen] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -48,39 +107,98 @@ export function DailySettings() {
 
   if (!settings) return null;
 
-  const zeilen = settings.hookText ? settings.hookText.split("\n").length : 0;
+  const hookAnzahl = settings.hookTexts.filter((t) => t.trim()).length;
+  const captionAnzahl = settings.captions.filter((t) => t.trim()).length;
+
+  const zusammenfassung = settings.enabled
+    ? `${settings.clipCount} Clips/Tag · ${settings.maxSecondsPerScene}s/Szene`
+    : "aus";
 
   return (
     <section className="daily">
-      <div className="live-head">
-        <h2>Täglicher Lauf</h2>
-        <button className="secondary" onClick={() => setOpen(!open)}>
-          {open ? "Zuklappen" : "Vorgaben ändern"}
-        </button>
-      </div>
-
-      <p className="chat-hint">
-        {settings.enabled
-          ? `Jeden Morgen um 08:00 UTC: ${settings.clipCount} Clips à ${settings.maxSecondsPerScene}s, Stil „${settings.textStyle}", ` +
-            (settings.hookText
-              ? `fester Text über ${zeilen} Zeilen.`
-              : "Text wird jedes Mal neu formuliert.")
-          : "Abgeschaltet - der Zeitplan legt derzeit kein Video an."}
-      </p>
+      <button className="abschnitt-titel" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className="video-pfeil">{open ? "▾" : "▸"}</span>
+        Täglicher Lauf
+        <span className="ordner-zahl" style={{ color: settings.enabled ? "var(--ok)" : undefined }}>
+          {zusammenfassung}
+        </span>
+      </button>
 
       {open && (
+        <>
+          <p className="chat-hint">
+            {settings.enabled
+              ? `Jeden Morgen um 08:00 UTC: ${settings.clipCount} Clips à ${settings.maxSecondsPerScene}s, Stil „${settings.textStyle}". ` +
+                `Video-Text: ${settings.hookMode === "eigene" ? `${hookAnzahl} eigene (rotierend)` : "per KI"}. ` +
+                `Caption: ${settings.captionMode === "eigene" ? `${captionAnzahl} eigene (rotierend)` : "per KI"}.`
+              : "Abgeschaltet - der Zeitplan legt derzeit kein Video an."}
+          </p>
         <div className="clip-editor daily-editor">
-          <label>
-            <span>
-              Fester Hook-Text — leer lassen, damit er bei jedem Lauf neu formuliert wird.
-              Zeilenumbrüche werden ins Video übernommen.
-            </span>
-            <textarea
-              rows={7}
-              value={settings.hookText}
-              onChange={(e) => setSettings({ ...settings, hookText: e.target.value })}
-            />
-          </label>
+          {/* Video-Text (Overlay) */}
+          <div className="caption-block">
+            <span className="caption-titel">Video-Text (der grosse Text im Reel)</span>
+            <div className="radio-row">
+              <label className="schalter">
+                <input
+                  type="radio"
+                  name="hookMode"
+                  checked={settings.hookMode === "ki"}
+                  onChange={() => setSettings({ ...settings, hookMode: "ki" })}
+                />
+                <span>Von KI formulieren</span>
+              </label>
+              <label className="schalter">
+                <input
+                  type="radio"
+                  name="hookMode"
+                  checked={settings.hookMode === "eigene"}
+                  onChange={() => setSettings({ ...settings, hookMode: "eigene" })}
+                />
+                <span>Eigene Texte (rotierend)</span>
+              </label>
+            </div>
+            {settings.hookMode === "eigene" && (
+              <TextListe
+                werte={settings.hookTexts}
+                zeilen={4}
+                platzhalter={"Overlay-Text – Zeilenumbrüche werden ins Video übernommen"}
+                onChange={(hookTexts) => setSettings({ ...settings, hookTexts })}
+              />
+            )}
+          </div>
+
+          {/* Instagram-Bildunterschrift */}
+          <div className="caption-block">
+            <span className="caption-titel">Instagram-Bildunterschrift (Text unter dem Reel)</span>
+            <div className="radio-row">
+              <label className="schalter">
+                <input
+                  type="radio"
+                  name="captionMode"
+                  checked={settings.captionMode === "ki"}
+                  onChange={() => setSettings({ ...settings, captionMode: "ki" })}
+                />
+                <span>Von KI formulieren</span>
+              </label>
+              <label className="schalter">
+                <input
+                  type="radio"
+                  name="captionMode"
+                  checked={settings.captionMode === "eigene"}
+                  onChange={() => setSettings({ ...settings, captionMode: "eigene" })}
+                />
+                <span>Eigene Captions (rotierend)</span>
+              </label>
+            </div>
+            {settings.captionMode === "eigene" && (
+              <TextListe
+                werte={settings.captions}
+                zeilen={3}
+                platzhalter={"Bildunterschrift für ein Reel (Hashtags werden separat angehängt)"}
+                onChange={(captions) => setSettings({ ...settings, captions })}
+              />
+            )}
+          </div>
 
           <div className="field-row">
             <label>
@@ -154,6 +272,8 @@ export function DailySettings() {
             {note && <span className="action-message">{note}</span>}
           </div>
         </div>
+          {postEinstellungen}
+        </>
       )}
     </section>
   );

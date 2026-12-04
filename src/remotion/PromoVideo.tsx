@@ -15,6 +15,12 @@ export const sceneSchema = z.object({
   src: z.string(),
   startMs: z.number(),
   durationMs: z.number(),
+  /**
+   * Szene ohne Ton. Gesetzt bei übernommenem Referenzmaterial: der Sound des
+   * Reels wird beim Posten über Instagram hinterlegt und enthält den Ton der
+   * Vorlage bereits - ein zweites Mal würde er doppelt laufen.
+   */
+  muted: z.boolean().optional(),
 });
 
 /**
@@ -55,6 +61,13 @@ export const promoVideoSchema = z.object({
   videoVolume: z.number().min(0).max(4).optional(),
   /** Leer bedeutet: hookText steht über der ganzen Länge. */
   textPhases: z.array(textPhaseSchema).optional(),
+  /**
+   * Grösse des Textes. "klein" setzt den Text so, wie man ihn von Instagram-
+   * Reels kennt: dezent (laengste Zeile rund die Haelfte der Bildbreite), dünne Kontur, schmaler
+   * Satzspiegel, knapp oberhalb der Bildmitte. Ohne Angabe bleibt der
+   * bisherige, grosse Text.
+   */
+  textGroesse: z.enum(["normal", "klein"]).optional(),
 });
 
 export type PromoVideoProps = z.infer<typeof promoVideoSchema>;
@@ -175,6 +188,28 @@ const TEXT_STYLES: Record<z.infer<typeof textStyleSchema>, TextStyleSpec> = {
   },
 };
 
+/**
+ * Der kleine, dezente Text: aus jedem Stil wird durch Deckelung der Groesse,
+ * duenne Kontur und schmalen Satzspiegel der Instagram-Look. Die Schrift des
+ * Stils bleibt erhalten.
+ */
+const KLEIN_MAX_PX = 44; // wie im Instagram-Vorbild: laengste Zeile rund 55 % der Breite
+const KLEIN_MIN_PX = 30;
+
+function kleinerText(spec: TextStyleSpec): TextStyleSpec {
+  return {
+    ...spec,
+    fontSizeMax: Math.min(spec.fontSizeMax, KLEIN_MAX_PX),
+    fontSizeMin: Math.min(spec.fontSizeMin, KLEIN_MIN_PX),
+    maxWidthRatio: Math.min(spec.maxWidthRatio, 0.7),
+    strokePx: Math.min(spec.strokePx, 2),
+    lineHeight: Math.min(spec.lineHeight, 1.18),
+    // Auch bei den Stilen, die sonst oben sitzen: knapp oberhalb der Mitte.
+    centerYRatio: 0.45,
+    paddingTopRatio: undefined,
+  };
+}
+
 /** Bettet die Schrift ein und haelt den Render an, bis sie geladen ist -
  *  sonst wird das erste Bild mit der Ersatzschrift gezeichnet. */
 const useEmbeddedFont = (quelle: TextStyleSpec["fontSource"] | null) => {
@@ -272,7 +307,7 @@ function fitWrappedText(
 
 /** Text-Overlay, das während des ganzen Videos sichtbar bleibt (Auftrag 5.3). */
 const HookTextOverlay: React.FC<{ text: string; spec: TextStyleSpec }> = ({ text, spec }) => {
-  const { width } = useVideoConfig();
+  const { width, height } = useVideoConfig();
   const maxWidth = width * spec.maxWidthRatio;
   const { fontSize, lines } = fitWrappedText(text, maxWidth, spec);
 
@@ -289,7 +324,12 @@ const HookTextOverlay: React.FC<{ text: string; spec: TextStyleSpec }> = ({ text
           : {
               justifyContent: "flex-start",
               alignItems: "center",
-              paddingTop: `${(spec.paddingTopRatio ?? 0.12) * 100}%`,
+              // In Pixeln und nicht in Prozent: CSS rechnet prozentuales
+              // Padding gegen die BREITE des Elternelements. Bei 1080x1920
+              // ergaben die gemeinten 22 % der Hoehe deshalb 238 px - also
+              // 12 % der Hoehe. Der Text stand in beiden Promo-Stilen ein
+              // gutes Stueck zu hoch, und die Zahl im Code log.
+              paddingTop: height * (spec.paddingTopRatio ?? 0.12),
             }
       }
     >
@@ -299,8 +339,15 @@ const HookTextOverlay: React.FC<{ text: string; spec: TextStyleSpec }> = ({ text
           textAlign: "center",
           // Aus der Bildmitte um die Differenz nach oben schieben. 0.5 waere
           // genau die Mittellinie, 0.42 sitzt knapp darueber.
+          //
+          // In Pixeln und nicht in vh: vh ist die Hoehe des SICHTFENSTERS.
+          // Beim Rendern ist das die Bildhoehe, dort stimmen beide Wege
+          // ueberein - in jeder anderen Umgebung (Vorschau im Player, Messung
+          // in einer Seite) aber nicht, und dann sitzt der Text woanders als
+          // im fertigen Video. Dieselbe Falle wie beim prozentualen Padding
+          // darunter, nur eine Ebene weiter.
           ...(ueberMitte
-            ? { transform: `translateY(${((spec.centerYRatio ?? 0.5) - 0.5) * 100}vh)` }
+            ? { transform: `translateY(${((spec.centerYRatio ?? 0.5) - 0.5) * height}px)` }
             : {}),
         }}
       >
@@ -334,10 +381,12 @@ export const PromoVideo: React.FC<PromoVideoProps> = ({
   textStyle,
   videoVolume,
   textPhases,
+  textGroesse,
 }) => {
   const { fps } = useVideoConfig();
   const volume = videoVolume ?? 1;
-  const spec = TEXT_STYLES[textStyle ?? "banner"];
+  const basis = TEXT_STYLES[textStyle ?? "banner"];
+  const spec = textGroesse === "klein" ? kleinerText(basis) : basis;
   // Der alte Referenz-Stil bringt seine Schrift noch ueber den frueheren Weg
   // mit; die neuen tragen ihre Quelle selbst.
   useEmbeddedFont(
@@ -368,8 +417,8 @@ export const PromoVideo: React.FC<PromoVideoProps> = ({
               startFrom={startFromFrame}
               // Originalton der Aufnahme. Der Auftrag schliesst nur das
               // Hinzufuegen von Musik aus - vorhandener Ton der Clips bleibt.
-              volume={volume}
-              muted={volume === 0}
+              volume={scene.muted ? 0 : volume}
+              muted={scene.muted === true || volume === 0}
               // Ohne das ignoriert Remotion Werte ueber 1. Das Rohmaterial ist
               // teils sehr leise (an echten Clips gemessen: Spitzen um 3 % der
               // Vollaussteuerung), da hilft nur Verstaerken.

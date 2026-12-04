@@ -1,6 +1,6 @@
 import { prisma } from "./db";
 import { folderName, type SourceRoot } from "./drive";
-import type { Track } from "./trackClient";
+import { type Track } from "./trackClient";
 
 /**
  * Die Quellordner einer Sparte, wie sie das Dashboard verwaltet.
@@ -143,13 +143,12 @@ export async function addFolder(
     throw new Error("Das sieht nicht nach einem Drive-Ordner aus. Adresse oder Ordner-ID einfügen.");
   }
 
-  const schonDa = await prisma.sourceFolder.findUnique({ where: { driveFolderId } });
+  // Derselbe Ordner darf in mehreren Sparten stehen - geprüft wird nur diese.
+  const schonDa = await prisma.sourceFolder.findUnique({
+    where: { driveFolderId_track: { driveFolderId, track } },
+  });
   if (schonDa) {
-    throw new Error(
-      schonDa.track === track
-        ? "Dieser Ordner ist in dieser Sparte schon eingetragen."
-        : `Dieser Ordner gehört bereits zur Sparte "${schonDa.track}".`,
-    );
+    throw new Error("Dieser Ordner ist in dieser Sparte schon eingetragen.");
   }
 
   const letzter = await prisma.sourceFolder.findFirst({
