@@ -81,7 +81,10 @@ export async function verarbeiteInteraktionDm(
   nachricht: EingehendeInteraktionNachricht,
 ): Promise<void> {
   // Kampagne eingeschaltet?
-  if (!(await istInteraktionEingeschaltet())) return;
+  if (!(await istInteraktionEingeschaltet())) {
+    console.log("Interaktion übersprungen: Kampagne ausgeschaltet");
+    return;
+  }
 
   // Optionaler Reel-Datensatz für reel-spezifische Einstellungen (Rabatt, Sprache).
   // Nicht registrierte Reels werden nicht blockiert — der Kommentar-Check ist
@@ -96,7 +99,13 @@ export async function verarbeiteInteraktionDm(
       interaktionGueltigStunden: true,
     },
   });
-  if (media?.kampagne && media.kampagne !== "interaktion") return;
+  if (media?.kampagne && media.kampagne !== "interaktion") {
+    console.log("Interaktion übersprungen: Reel gehört zu anderer Kampagne", {
+      mediaId: nachricht.reelMediaId,
+      kampagne: media.kampagne,
+    });
+    return;
+  }
 
   const mediaId = nachricht.reelMediaId;
 
@@ -104,13 +113,20 @@ export async function verarbeiteInteraktionDm(
   const bestehendeNachricht = await prisma.interaktionTeilnahme.findUnique({
     where: { messageId: nachricht.messageId },
   });
-  if (bestehendeNachricht) return;
+  if (bestehendeNachricht) {
+    console.log("Interaktion übersprungen: Nachricht schon verarbeitet (Wiederzustellung)");
+    return;
+  }
 
   // Doppelsperre 2: Person hat für dieses Reel schon einen Eintrag
   const bestehend = await prisma.interaktionTeilnahme.findUnique({
     where: { igScopedId_mediaId: { igScopedId: nachricht.senderId, mediaId } },
   });
   if (bestehend) {
+    console.log("Interaktion übersprungen: Person hat für dieses Reel schon einen Eintrag", {
+      mediaId,
+      status: bestehend.status,
+    });
     // Stilles Ignorieren: Eintrag existiert bereits. Trotzdem messageId-Sperre
     // anlegen, damit Wiederzustellungen keinen zweiten Insert versuchen.
     await prisma.interaktionTeilnahme.create({
@@ -150,6 +166,7 @@ export async function verarbeiteInteraktionDm(
     where: { mediaId, authorId: nachricht.senderId },
   });
   if (!hatKommentiert) {
+    console.log("Interaktion: kein Kommentar gefunden, Aufforderung zu kommentieren", { mediaId });
     const teilnahme = await prisma.interaktionTeilnahme.create({
       data: {
         igScopedId: nachricht.senderId,
@@ -189,6 +206,8 @@ export async function verarbeiteInteraktionDm(
             : "unknown",
     },
   });
+
+  console.log("Interaktion: Teilnahme angelegt", { mediaId, isFollowing });
 
   // Follow-Prüfung → Pfad entscheiden
   if (isFollowing === false) {
