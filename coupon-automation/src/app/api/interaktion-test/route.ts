@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { env } from "@/lib/env";
 import { ladeNutzerProfil } from "@/lib/instagram/graph";
+import { baueInteraktionsCode } from "@/lib/instagram/interaktion";
 import {
   formuliereInteraktionCode,
   formuliereInteraktionFallback,
@@ -120,7 +121,7 @@ export async function GET(request: NextRequest) {
     const cfg = await prisma.interaktionConfig.findUnique({ where: { id: "default" } });
     const rabatt = media.interaktionRabatt ?? cfg?.rabattProzent ?? 25;
     const stunden = media.interaktionGueltigStunden ?? cfg?.gueltigStunden ?? 24;
-    const sprache = (media.sprache === "de" ? "de" : "en") as "de" | "en";
+    const sprache = "de" as const;
     const gueltigBis = new Date(Date.now() + stunden * 60 * 60 * 1000);
 
     let name: string | null = null;
@@ -142,7 +143,13 @@ export async function GET(request: NextRequest) {
       stunden,
       gueltigBis: gueltigBis.toISOString(),
       dmTexte: {
-        code: formuliereInteraktionCode("Max", "EC-TEST", rabatt, gueltigBis, sprache),
+        code: formuliereInteraktionCode(
+          name ?? "Max",
+          baueInteraktionsCode(name ?? "Max"),
+          rabatt,
+          gueltigBis,
+          sprache,
+        ),
         folge: formuliereInteraktionFolge(name ?? "Max", rabatt, sprache),
         fallback: formuliereInteraktionFallback(name ?? "Max", rabatt, sprache),
       },

@@ -11,9 +11,32 @@
  * Sprach-Erkennung durchläuft wie ein Namens-Reel.
  */
 
-/** Uhrzeit-String im Format HH:MM aus einem Date-Objekt. */
+/** Der Server läuft in UTC, die Kundschaft sitzt in der Schweiz. */
+const ZEITZONE = "Europe/Zurich";
+
+/** Uhrzeit-String im Format HH:MM aus einem Date-Objekt, in Schweizer Zeit. */
 function uhrzeit(d: Date): string {
-  return d.toLocaleTimeString("de-DE", { hour: "2-digit", minute: "2-digit", hour12: false });
+  return d.toLocaleTimeString("de-DE", {
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+    timeZone: ZEITZONE,
+  });
+}
+
+/** "heute", "morgen" oder das Datum (TT.MM.) des Ablaufs, in Schweizer Zeit. */
+function tagwort(d: Date, sprache: "de" | "en"): string {
+  const tag = (x: Date) => x.toLocaleDateString("en-CA", { timeZone: ZEITZONE });
+  const jetzt = new Date();
+  if (tag(d) === tag(jetzt)) return sprache === "de" ? "heute" : "today";
+  if (tag(d) === tag(new Date(jetzt.getTime() + 24 * 60 * 60 * 1000))) {
+    return sprache === "de" ? "morgen" : "tomorrow";
+  }
+  return d.toLocaleDateString("de-CH", {
+    day: "2-digit",
+    month: "2-digit",
+    timeZone: ZEITZONE,
+  });
 }
 
 /**
@@ -31,18 +54,22 @@ export function formuliereInteraktionCode(
 ): string {
   const anrede = name ? `Hey ${name}!` : "Hey!";
   const ablauf = uhrzeit(gueltigBis);
+  const tag = tagwort(gueltigBis, sprache);
+  const stunden = Math.max(1, Math.round((gueltigBis.getTime() - Date.now()) / 3_600_000));
 
   if (sprache === "de") {
     return (
-      `${anrede} 🎉 Hier ist dein persönlicher Code: ${code}\n\n` +
+      `${anrede} 🎉 Hier ist dein persönlicher Code:\n\n` +
+      `👉 ${code} 👈\n\n` +
       `Er gibt dir ${prozent}% Rabatt beim Checkout auf www.edgechase.com – ` +
-      `gilt die nächsten 24 Stunden, bis morgen ${ablauf} Uhr. Have fun! 🛒`
+      `gilt die nächsten ${stunden} ${stunden === 1 ? "Stunde" : "Stunden"}, bis ${tag} ${ablauf} Uhr. Have fun! 🛒`
     );
   }
   return (
-    `${anrede} 🎉 Here's your personal code: ${code}\n\n` +
+    `${anrede} 🎉 Here's your personal code:\n\n` +
+    `👉 ${code} 👈\n\n` +
     `Use it for ${prozent}% off at checkout on www.edgechase.com – ` +
-    `valid for the next 24 hours, until tomorrow at ${ablauf}. Happy shopping! 🛒`
+    `valid for the next ${stunden} ${stunden === 1 ? "hour" : "hours"}, until ${tag} at ${ablauf}. Happy shopping! 🛒`
   );
 }
 
