@@ -11,6 +11,7 @@ import {
   formuliereInteraktionCode,
   formuliereInteraktionFallback,
   formuliereInteraktionFolge,
+  formuliereInteraktionKommentar,
 } from "./interaktion_antwort";
 import { leseNameAusHandle, leseNameAusText } from "./namen";
 
@@ -120,8 +121,37 @@ export async function verarbeiteInteraktionDm(
     // Profil nicht abrufbar — weiter ohne Name und mit unbekanntem Follow-Status
   }
 
-  // Zeile anlegen (nicht-unique messageId ist hier ok, weil obige Prüfung
-  // schon sichergestellt hat, dass keine Zeile mit dieser messageId existiert)
+  // Kommentar-Prüfung: Workflow nur auslösen, wenn die Person unter diesem Reel
+  // kommentiert hat. So werden Reels aus einem anderen Grund geschickten DMs
+  // von der Kampagne ausgeschlossen.
+  const hatKommentiert = await prisma.instagramComment.findFirst({
+    where: { mediaId: media.id, authorId: nachricht.senderId },
+  });
+  if (!hatKommentiert) {
+    const teilnahme = await prisma.interaktionTeilnahme.create({
+      data: {
+        igScopedId: nachricht.senderId,
+        mediaId: media.id,
+        messageId: nachricht.messageId,
+        status: "wartet_auf_kommentar",
+        name: nameRaw,
+      },
+    });
+    const kommentarDm = formuliereInteraktionKommentar(nameRaw, sprache);
+    await sendeDirektNachricht(nachricht.senderId, kommentarDm).catch(async (err) => {
+      await prisma.interaktionTeilnahme.update({
+        where: { id: teilnahme.id },
+        data: {
+          status: "fehler",
+          hinweis: `Kommentar-DM fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`,
+        },
+      });
+    });
+    return;
+  }
+
+  // Kommentar bestätigt → Zeile anlegen (nicht-unique messageId ist hier ok,
+  // weil obige Prüfung schon sichergestellt hat, dass keine Zeile existiert)
   const teilnahme = await prisma.interaktionTeilnahme.create({
     data: {
       igScopedId: nachricht.senderId,
@@ -265,7 +295,7 @@ export async function verarbeiteInteraktionAntwort(
   const offen = await prisma.interaktionTeilnahme.findFirst({
     where: {
       igScopedId: nachricht.senderId,
-      status: { in: ["wartet_auf_folge", "wartet_auf_folge_fallback"] },
+      status: { in: ["wartet_auf_kommentar", "wartet_auf_folge", "wartet_auf_folge_fallback"] },
     },
     orderBy: { createdAt: "desc" },
   });
@@ -280,6 +310,54 @@ export async function verarbeiteInteraktionAntwort(
   const rabatt = media?.interaktionRabatt ?? globalCfg.rabattProzent;
   const stunden = media?.interaktionGueltigStunden ?? globalCfg.gueltigStunden;
   const sprache = (media?.sprache === "de" ? "de" : "en") as "de" | "en";
+
+  // Bei Kommentar-Status: erneut prüfen, ob die Person inzwischen kommentiert hat
+  if (offen.status === "wartet_auf_kommentar") {
+    const hatKommentiert = await prisma.instagramComment.findFirst({
+      where: { mediaId: offen.mediaId, authorId: nachricht.senderId },
+    });
+    if (!hatKommentiert) {
+      const kommentarDm = formuliereInteraktionKommentar(offen.name, sprache);
+      await sendeDirektNachricht(nachricht.senderId, kommentarDm).catch(() => {});
+      return true;
+    }
+
+    // Kommentar vorhanden → Follow-Check durchführen
+    let isFollowing: boolean | null = null;
+    try {
+      const profil = await ladeNutzerProfil(nachricht.senderId);
+      isFollowing = profil.isFollowing ?? null;
+    } catch {}
+
+    if (isFollowing === false) {
+      const dm = formuliereInteraktionFolge(offen.name, rabatt, sprache);
+      await sendeDirektNachricht(nachricht.senderId, dm).catch(() => {});
+      await prisma.interaktionTeilnahme.update({
+        where: { id: offen.id },
+        data: { status: "wartet_auf_folge", folgeStatus: "not_following" },
+      });
+      return true;
+    }
+
+    if (isFollowing === null) {
+      const dm = formuliereInteraktionFallback(offen.name, rabatt, sprache);
+      await sendeDirektNachricht(nachricht.senderId, dm).catch(() => {});
+      await prisma.interaktionTeilnahme.update({
+        where: { id: offen.id },
+        data: { status: "wartet_auf_folge_fallback", folgeStatus: "unknown" },
+      });
+      return true;
+    }
+
+    // isFollowing === true → Code senden
+    await sendeInteraktionsCode(offen.id, nachricht.senderId, offen.name, rabatt, stunden, sprache);
+    await sendePush({
+      titel: "Interaktion: Code gesendet",
+      rumpf: `${offen.name ?? nachricht.senderId} hat bestätigt, Code wurde verschickt.`,
+      url: "/",
+    }).catch(() => {});
+    return true;
+  }
 
   // Bei Fallback-Status erneut Follow-Status prüfen, bevor der Code gesendet wird
   if (offen.status === "wartet_auf_folge_fallback") {

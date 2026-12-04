@@ -95,3 +95,25 @@ export function formuliereInteraktionFallback(
     `If yes, just reply with "Yes" and I'll send your ${prozent}% code right away! 🎁`
   );
 }
+
+/**
+ * Kommentar-DM — Person hat das Reel geteilt, aber noch keinen Kommentar
+ * unter dem Reel geschrieben. Bittet darum, zuerst zu kommentieren.
+ */
+export function formuliereInteraktionKommentar(
+  name: string | null,
+  sprache: "de" | "en" = "de",
+): string {
+  const anrede = name ? `Hey ${name}!` : "Hey!";
+
+  if (sprache === "de") {
+    return (
+      `${anrede} 👋 Schreib zuerst einen Kommentar unter unser Reel – ` +
+      `dann antworte hier einfach mit "Done" und dein Code ist sofort unterwegs! 🎁`
+    );
+  }
+  return (
+    `${anrede} 👋 Leave a comment on our reel first – ` +
+    `then just reply here with "Done" and your code is on its way! 🎁`
+  );
+}
