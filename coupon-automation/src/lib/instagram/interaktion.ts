@@ -39,14 +39,29 @@ async function holeConfig(): Promise<{ rabattProzent: number; gueltigStunden: nu
   };
 }
 
-/** Eindeutiger 6-stelliger Code im Format EC-XXXX. */
-function zufallsCode(): string {
-  const zeichen = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
-  let code = "";
-  for (let i = 0; i < 4; i++) {
-    code += zeichen[Math.floor(Math.random() * zeichen.length)];
+/**
+ * Code im Format NAME-ABC: Vorname in Grossbuchstaben (ohne Akzente und
+ * Sonderzeichen, höchstens 12 Zeichen) plus drei Buchstaben. Ohne verwertbaren
+ * Namen lautet der Anfang "EC". Ist der Code bei Wix vergeben, wandelt
+ * freierCode() ihn ab.
+ */
+export function baueInteraktionsCode(name: string | null): string {
+  const basis =
+    (name ?? "")
+      .trim()
+      .split(/\s+/)[0]
+      .normalize("NFD")
+      .replace(/[̀-ͯ]/g, "")
+      .replace(/[^A-Za-z0-9]/g, "")
+      .slice(0, 12)
+      .toUpperCase() || "EC";
+
+  const buchstaben = "ABCDEFGHJKLMNPQRSTUVWXYZ";
+  let suffix = "";
+  for (let i = 0; i < 3; i++) {
+    suffix += buchstaben[Math.floor(Math.random() * buchstaben.length)];
   }
-  return `EC-${code}`;
+  return `${basis}-${suffix}`;
 }
 
 /**
@@ -240,7 +255,7 @@ export async function sendeInteraktionsCode(
   sprache: "de" | "en",
 ): Promise<void> {
   const gueltigBis = new Date(Date.now() + stunden * 60 * 60 * 1000);
-  const codeVorschlag = zufallsCode();
+  const codeVorschlag = baueInteraktionsCode(name);
 
   let gutschein: { id: string; code: string };
   try {
@@ -366,8 +381,9 @@ export async function verarbeiteInteraktionAntwort(
     return true;
   }
 
-  // Bei Fallback-Status erneut Follow-Status prüfen, bevor der Code gesendet wird
-  if (offen.status === "wartet_auf_folge_fallback") {
+  // Der Code gibt es nur für Follower: vor dem Versand den Follow-Status erneut
+  // prüfen, auch wenn die Person nur "Done" geantwortet hat.
+  if (offen.status === "wartet_auf_folge" || offen.status === "wartet_auf_folge_fallback") {
     let isFollowing: boolean | null = null;
     try {
       const profil = await ladeNutzerProfil(nachricht.senderId);

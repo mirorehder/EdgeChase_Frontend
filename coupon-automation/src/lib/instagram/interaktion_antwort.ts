@@ -34,13 +34,15 @@ export function formuliereInteraktionCode(
 
   if (sprache === "de") {
     return (
-      `${anrede} 🎉 Hier ist dein persönlicher Code: ${code}\n\n` +
+      `${anrede} 🎉 Hier ist dein persönlicher Code:\n\n` +
+      `👉 ${code} 👈\n\n` +
       `Er gibt dir ${prozent}% Rabatt beim Checkout auf www.edgechase.com – ` +
       `gilt die nächsten 24 Stunden, bis morgen ${ablauf} Uhr. Have fun! 🛒`
     );
   }
   return (
-    `${anrede} 🎉 Here's your personal code: ${code}\n\n` +
+    `${anrede} 🎉 Here's your personal code:\n\n` +
+    `👉 ${code} 👈\n\n` +
     `Use it for ${prozent}% off at checkout on www.edgechase.com – ` +
     `valid for the next 24 hours, until tomorrow at ${ablauf}. Happy shopping! 🛒`
   );
