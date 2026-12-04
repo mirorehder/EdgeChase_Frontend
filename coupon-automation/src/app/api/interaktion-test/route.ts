@@ -120,7 +120,7 @@ export async function GET(request: NextRequest) {
     const cfg = await prisma.interaktionConfig.findUnique({ where: { id: "default" } });
     const rabatt = media.interaktionRabatt ?? cfg?.rabattProzent ?? 25;
     const stunden = media.interaktionGueltigStunden ?? cfg?.gueltigStunden ?? 24;
-    const sprache = (media.sprache === "de" ? "de" : "en") as "de" | "en";
+    const sprache = "de" as const;
     const gueltigBis = new Date(Date.now() + stunden * 60 * 60 * 1000);
 
     let name: string | null = null;

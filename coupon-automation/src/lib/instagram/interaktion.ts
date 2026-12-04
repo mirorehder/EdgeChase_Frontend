@@ -22,6 +22,9 @@ const GUTSCHEIN_TAG = "Instagram-Interaktion";
 const RABATT_VORGABE = 25;
 const STUNDEN_VORGABE = 24;
 
+/** Alle DMs der Interaktions-Kampagne gehen auf Deutsch raus. */
+const SPRACHE: "de" | "en" = "de";
+
 /** Ist die Interaktions-Kampagne eingeschaltet? */
 export async function istInteraktionEingeschaltet(): Promise<boolean> {
   const cfg = await prisma.interaktionConfig.findUnique({ where: { id: "default" } });
@@ -74,7 +77,6 @@ export async function verarbeiteInteraktionDm(
     select: {
       id: true,
       kampagne: true,
-      sprache: true,
       interaktionRabatt: true,
       interaktionGueltigStunden: true,
     },
@@ -111,7 +113,7 @@ export async function verarbeiteInteraktionDm(
   const globalCfg = await holeConfig();
   const rabatt = media?.interaktionRabatt ?? globalCfg.rabattProzent;
   const stunden = media?.interaktionGueltigStunden ?? globalCfg.gueltigStunden;
-  const sprache = (media?.sprache === "de" ? "de" : "en") as "de" | "en";
+  const sprache = SPRACHE;
 
   // Nutzerprofil: Name + Follow-Status
   let nameRaw: string | null = null;
@@ -308,13 +310,13 @@ export async function verarbeiteInteraktionAntwort(
 
   const media = await prisma.instagramMedia.findUnique({
     where: { id: offen.mediaId },
-    select: { sprache: true, interaktionRabatt: true, interaktionGueltigStunden: true },
+    select: { interaktionRabatt: true, interaktionGueltigStunden: true },
   });
 
   const globalCfg = await holeConfig();
   const rabatt = media?.interaktionRabatt ?? globalCfg.rabattProzent;
   const stunden = media?.interaktionGueltigStunden ?? globalCfg.gueltigStunden;
-  const sprache = (media?.sprache === "de" ? "de" : "en") as "de" | "en";
+  const sprache = SPRACHE;
 
   // Bei Kommentar-Status: erneut prüfen, ob die Person inzwischen kommentiert hat
   if (offen.status === "wartet_auf_kommentar") {
