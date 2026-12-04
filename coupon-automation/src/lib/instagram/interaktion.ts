@@ -65,7 +65,10 @@ export async function verarbeiteInteraktionDm(
   // Kampagne eingeschaltet?
   if (!(await istInteraktionEingeschaltet())) return;
 
-  // Ist das ein bekanntes Interaktions-Reel?
+  // Optionaler Reel-Datensatz für reel-spezifische Einstellungen (Rabatt, Sprache).
+  // Nicht registrierte Reels werden nicht blockiert — der Kommentar-Check ist
+  // der eigentliche Filter. Explizit als andere Kampagne markierte Reels werden
+  // jedoch übersprungen.
   const media = await prisma.instagramMedia.findUnique({
     where: { id: nachricht.reelMediaId },
     select: {
@@ -76,7 +79,9 @@ export async function verarbeiteInteraktionDm(
       interaktionGueltigStunden: true,
     },
   });
-  if (!media || media.kampagne !== "interaktion") return;
+  if (media?.kampagne && media.kampagne !== "interaktion") return;
+
+  const mediaId = nachricht.reelMediaId;
 
   // Doppelsperre 1: Message-ID (Meta-Wiederzustellung)
   const bestehendeNachricht = await prisma.interaktionTeilnahme.findUnique({
@@ -86,7 +91,7 @@ export async function verarbeiteInteraktionDm(
 
   // Doppelsperre 2: Person hat für dieses Reel schon einen Eintrag
   const bestehend = await prisma.interaktionTeilnahme.findUnique({
-    where: { igScopedId_mediaId: { igScopedId: nachricht.senderId, mediaId: media.id } },
+    where: { igScopedId_mediaId: { igScopedId: nachricht.senderId, mediaId } },
   });
   if (bestehend) {
     // Stilles Ignorieren: Eintrag existiert bereits. Trotzdem messageId-Sperre
@@ -94,7 +99,7 @@ export async function verarbeiteInteraktionDm(
     await prisma.interaktionTeilnahme.create({
       data: {
         igScopedId: `${nachricht.senderId}_dup`,
-        mediaId: media.id,
+        mediaId,
         messageId: nachricht.messageId,
         status: "uebersprungen",
         hinweis: "Duplikat: Person hat schon einen Eintrag für dieses Reel.",
@@ -104,9 +109,9 @@ export async function verarbeiteInteraktionDm(
   }
 
   const globalCfg = await holeConfig();
-  const rabatt = media.interaktionRabatt ?? globalCfg.rabattProzent;
-  const stunden = media.interaktionGueltigStunden ?? globalCfg.gueltigStunden;
-  const sprache = (media.sprache === "de" ? "de" : "en") as "de" | "en";
+  const rabatt = media?.interaktionRabatt ?? globalCfg.rabattProzent;
+  const stunden = media?.interaktionGueltigStunden ?? globalCfg.gueltigStunden;
+  const sprache = (media?.sprache === "de" ? "de" : "en") as "de" | "en";
 
   // Nutzerprofil: Name + Follow-Status
   let nameRaw: string | null = null;
@@ -125,13 +130,13 @@ export async function verarbeiteInteraktionDm(
   // kommentiert hat. So werden Reels aus einem anderen Grund geschickten DMs
   // von der Kampagne ausgeschlossen.
   const hatKommentiert = await prisma.instagramComment.findFirst({
-    where: { mediaId: media.id, authorId: nachricht.senderId },
+    where: { mediaId, authorId: nachricht.senderId },
   });
   if (!hatKommentiert) {
     const teilnahme = await prisma.interaktionTeilnahme.create({
       data: {
         igScopedId: nachricht.senderId,
-        mediaId: media.id,
+        mediaId,
         messageId: nachricht.messageId,
         status: "wartet_auf_kommentar",
         name: nameRaw,
@@ -155,7 +160,7 @@ export async function verarbeiteInteraktionDm(
   const teilnahme = await prisma.interaktionTeilnahme.create({
     data: {
       igScopedId: nachricht.senderId,
-      mediaId: media.id,
+      mediaId,
       messageId: nachricht.messageId,
       status: "neu",
       name: nameRaw,
