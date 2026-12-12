@@ -3,6 +3,7 @@ import { prisma } from "@/lib/db";
 import { logActivity } from "@/lib/activity";
 import { CURRENT_ANALYSIS_VERSION } from "@/lib/pipeline";
 import { trackFromValue } from "@/lib/trackParam";
+import { loescheClip } from "@/lib/clipLoeschen";
 
 export const dynamic = "force-dynamic";
 
@@ -96,5 +97,19 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: message }, { status: 500 });
+  }
+}
+
+/** Löscht den Clip vollständig - siehe loescheClip. */
+export async function DELETE(_request: NextRequest, { params }: { params: { id: string } }) {
+  try {
+    const ergebnis = await loescheClip(params.id);
+    return NextResponse.json({ ok: true, ...ergebnis });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    return NextResponse.json(
+      { error: message },
+      { status: message === "Clip nicht gefunden." ? 404 : 500 },
+    );
   }
 }

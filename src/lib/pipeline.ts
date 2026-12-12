@@ -198,7 +198,14 @@ export async function syncClipLibrary(track: Track = "promo"): Promise<SyncResul
   const existing = await prisma.clip.findMany({ where: { track }, select: { driveFileId: true } });
   const existingIds = new Set(existing.map((c) => c.driveFileId));
 
-  const newFiles = driveFiles.filter((f) => !existingIds.has(f.id));
+  // Von Hand vollstaendig geloeschte Clips nicht wieder aufnehmen.
+  const geloescht = await prisma.geloeschterClip.findMany({
+    where: { track },
+    select: { driveFileId: true },
+  });
+  const geloeschtIds = new Set(geloescht.map((g) => g.driveFileId));
+
+  const newFiles = driveFiles.filter((f) => !existingIds.has(f.id) && !geloeschtIds.has(f.id));
 
   for (const file of newFiles) {
     await prisma.clip.create({
