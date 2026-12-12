@@ -2186,10 +2186,11 @@ async function konzepteFuerLauf(
   const plan = await getViralSchedule(track);
 
   const auswahl = await prisma.concept.findMany({
+    // Archivierte Konzepte kommen nie an die Reihe.
     where:
       plan.conceptMode === "fixed"
-        ? { track, id: { in: plan.conceptIds } }
-        : { track },
+        ? { track, archived: false, id: { in: plan.conceptIds } }
+        : { track, archived: false },
     orderBy: [{ lastUsedAt: { sort: "asc", nulls: "first" } }, { createdAt: "asc" }],
     select: { id: true, title: true },
   });
@@ -2231,8 +2232,8 @@ export async function planViralRun(
   if (!konzepte.length) {
     const hinweis =
       plan.conceptMode === "fixed"
-        ? "Keines der ausgewählten Konzepte existiert noch."
-        : `Noch kein Konzept in der Sparte "${trackLabel(track)}" - ohne Konzept gibt es keinen Text.`;
+        ? "Keines der ausgewählten Konzepte ist aktiv (gelöscht oder archiviert)."
+        : `Kein aktives Konzept in der Sparte "${trackLabel(track)}" - ohne Konzept gibt es keinen Text. (Archivierte zählen nicht.)`;
     await logActivity(`Zeitplan übersprungen: ${hinweis}`, { level: "error", track });
     return { jobIds: [], hinweis };
   }
@@ -2369,7 +2370,7 @@ export async function planSerieRun(
   }
 
   const serien = await prisma.concept.findMany({
-    where: { track, counterNext: { not: null }, serieAktiv: true },
+    where: { track, counterNext: { not: null }, serieAktiv: true, archived: false },
     orderBy: { createdAt: "asc" },
     select: { id: true, title: true },
   });

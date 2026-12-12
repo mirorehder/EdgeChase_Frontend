@@ -478,6 +478,12 @@ model Concept {
   /// Rotation: das am längsten nicht verwendete Konzept kommt als nächstes.
   lastUsedAt DateTime?
 
+  /// Archiviert: das Konzept bleibt erhalten, wird aber nirgends mehr verwendet -
+  /// weder im Tageslauf (Rotation, feste Auswahl, Serien) noch in der Auswahl
+  /// im Dashboard. Im Dashboard unter "Archivierte Konzepte"; von dort aus
+  /// wieder aktivierbar.
+  archived Boolean @default(false)
+
   // --- Der Sound dieses Konzepts ------------------------------------------
   //
   // Instagram kennt beim Anhängen eines Sounds KEINEN Startversatz: der Ton
