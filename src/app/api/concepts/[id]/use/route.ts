@@ -23,6 +23,13 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       return NextResponse.json({ error: "Konzept nicht gefunden." }, { status: 404 });
     }
 
+    if (concept.archived) {
+      return NextResponse.json(
+        { error: "Das Konzept ist archiviert - erst wieder aktivieren." },
+        { status: 409 },
+      );
+    }
+
     // Serie mit Tageszähler: das heutige Video (Zahl wird vergeben und
     // hochgezählt, höchstens eines je Tag). Rendern und Posten laufen danach
     // von selbst.

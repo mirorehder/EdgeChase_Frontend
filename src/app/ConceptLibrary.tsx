@@ -46,6 +46,8 @@ interface Concept {
   soundArtist: string | null;
   soundStatus: string;
   soundNote: string | null;
+  // Archiviert: bleibt erhalten, wird aber nirgends mehr verwendet.
+  archived: boolean;
   createdAt: string;
 }
 
@@ -67,6 +69,8 @@ export function ConceptLibrary({ track }: { track: Track }) {
   const [note, setNote] = useState<string | null>(null);
   const [fehler, setFehler] = useState(false);
   const [auf, setAuf] = useState(false);
+  // Das Fenster "Archivierte Konzepte" ist standardmaessig zugeklappt.
+  const [archivAuf, setArchivAuf] = useState(false);
   // Handversuch: nach dem Erstellen gleich posten? Serien posten sonst immer, dort
   // ist "ja" die Voreinstellung.
   const [posten, setPosten] = useState(trackBeschreibung(track).sofortPosten);
@@ -303,6 +307,32 @@ export function ConceptLibrary({ track }: { track: Track }) {
     }
   }
 
+  /**
+   * Archivieren (Deaktivieren) oder Reaktivieren. Ein archiviertes Konzept bleibt
+   * erhalten, wird aber nirgends mehr verwendet - weder im Tageslauf noch in der
+   * Auswahl.
+   */
+  async function archivierenUmschalten(concept: Concept, ziel: boolean) {
+    setBusy(`arch-${concept.id}`);
+    setFehler(false);
+    setNote(null);
+    try {
+      const res = await fetch(`/api/concepts/${concept.id}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ archived: ziel }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      await load();
+    } catch (err) {
+      setFehler(true);
+      setNote(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function loeschen(id: string) {
     await fetch(`/api/concepts/${id}`, { method: "DELETE" });
     await load();
@@ -389,7 +419,11 @@ export function ConceptLibrary({ track }: { track: Track }) {
     }
   }
 
+  const aktive = concepts.filter((c) => !c.archived);
+  const archivierte = concepts.filter((c) => c.archived);
+
   return (
+    <>
     <section className="library">
       <div className="live-head">
         {/* Der ganze Bereich klappt zu. Am Handy nimmt die Konzeptliste sonst
@@ -398,7 +432,7 @@ export function ConceptLibrary({ track }: { track: Track }) {
           <button className="abschnitt-titel" onClick={() => setAuf(!auf)} aria-expanded={auf}>
             <span className="video-pfeil">{auf ? "▾" : "▸"}</span>
             {trackBeschreibung(track).nachKonzept ? "Konzepte (Vorlage für Edits)" : "Konzepte"}
-            <span className="ordner-zahl">{concepts.length}</span>
+            <span className="ordner-zahl">{aktive.length}</span>
           </button>
         </h2>
         <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
@@ -586,9 +620,11 @@ export function ConceptLibrary({ track }: { track: Track }) {
           es dem gerade laufenden Hochladen geht. */}
       {note && <p className={fehler ? "action-message error" : "action-message"}>{note}</p>}
 
-      {!auf ? null : concepts.length === 0 ? (
+      {!auf ? null : aktive.length === 0 ? (
         <p className="empty-state">
-          {!mitReferenz
+          {archivierte.length > 0
+            ? `Kein aktives Konzept - alle ${archivierte.length} sind archiviert. Ohne aktives Konzept entsteht kein Tagesvideo. Unter „Archivierte Konzepte“ lassen sie sich reaktivieren.`
+            : !mitReferenz
             ? "Noch kein Konzept. Ohne Konzept gibt es keinen Text für das Video - lege mit „Neues Konzept“ eines an."
             : trackBeschreibung(track).nachKonzept
             ? "Noch kein Konzept. Ohne Konzept gibt es keinen Text für den Edit - lade ein Referenz-Reel hoch."
@@ -596,7 +632,7 @@ export function ConceptLibrary({ track }: { track: Track }) {
         </p>
       ) : (
         <ul className="clips">
-          {concepts.map((concept) => (
+          {aktive.map((concept) => (
             <li key={concept.id} className="clip">
               <div className="clip-row" style={{ cursor: "default" }}>
                 <span className="clip-name">
@@ -754,6 +790,14 @@ export function ConceptLibrary({ track }: { track: Track }) {
                       Original ansehen
                     </a>
                   )}
+                  <button
+                    className="secondary"
+                    onClick={() => archivierenUmschalten(concept, true)}
+                    disabled={busy !== null}
+                    title="Das Konzept bleibt erhalten, wird aber nicht mehr verwendet."
+                  >
+                    {busy === `arch-${concept.id}` ? "…" : "Deaktivieren"}
+                  </button>
                   <button
                     className="secondary"
                     onClick={() => loeschen(concept.id)}
@@ -960,5 +1004,68 @@ export function ConceptLibrary({ track }: { track: Track }) {
         </ul>
       )}
     </section>
+
+    {/* Archivierte Konzepte: nicht geloescht, aber nirgends mehr im Einsatz.
+        Von hier aus wieder aktivierbar. */}
+    <section className="library">
+      <div className="live-head">
+        <h2>
+          <button
+            className="abschnitt-titel"
+            onClick={() => setArchivAuf(!archivAuf)}
+            aria-expanded={archivAuf}
+          >
+            <span className="video-pfeil">{archivAuf ? "▾" : "▸"}</span>
+            Archivierte Konzepte
+            <span className="ordner-zahl">{archivierte.length}</span>
+          </button>
+        </h2>
+      </div>
+
+      {archivAuf &&
+        (archivierte.length === 0 ? (
+          <p className="empty-state">
+            Nichts archiviert. Mit „Deaktivieren“ an einem Konzept landet es hier und wird nicht
+            mehr verwendet.
+          </p>
+        ) : (
+          <ul className="clips">
+            {archivierte.map((concept) => (
+              <li key={concept.id} className="clip">
+                <div className="clip-row" style={{ cursor: "default" }}>
+                  <span className="clip-name">
+                    {concept.title}
+                    <span className="tag">{concept.textStyle}</span>
+                  </span>
+                  <span className="clip-meta">
+                    {concept.clipCount} Einstellungen · {concept.totalSeconds}s gesamt
+                  </span>
+                  <span className="clip-meta">Text: {concept.hookText.replace(/\n/g, " ")}</span>
+                  <div className="actions" style={{ marginTop: 8, marginBottom: 0 }}>
+                    <button
+                      onClick={() => archivierenUmschalten(concept, false)}
+                      disabled={busy !== null}
+                    >
+                      {busy === `arch-${concept.id}` ? "…" : "Reaktivieren"}
+                    </button>
+                    <button
+                      className="secondary"
+                      onClick={() => {
+                        if (window.confirm(`„${concept.title}“ endgültig löschen?`)) {
+                          loeschen(concept.id);
+                        }
+                      }}
+                      disabled={busy !== null}
+                    >
+                      Löschen
+                    </button>
+                  </div>
+                </div>
+              </li>
+            ))}
+          </ul>
+        ))}
+    </section>
+    </>
   );
 }
