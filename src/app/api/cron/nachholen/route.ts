@@ -7,7 +7,7 @@ import {
   planViralRun,
   syncClipLibrary,
 } from "@/lib/pipeline";
-import { baseUrlFromRequest, starteWartende, weckeWartende } from "@/lib/dispatch";
+import { arbeiteWartendeAb } from "@/lib/abarbeiten";
 import { logActivity } from "@/lib/activity";
 import { ZEITPLAN_SPARTEN } from "@/lib/viralSchedule";
 import { clipSparte, erlaubteTrackKeys, type Track } from "@/lib/trackClient";
@@ -48,10 +48,14 @@ async function heuteGeplant(track: Track): Promise<boolean> {
  * externer Pinger brachte es wieder in Gang. Dieser Lauf macht genau das, ohne
  * dass jemand etwas tun muss, und ist harmlos, wenn alles schon lief:
  *
- *  1. Liegengebliebene Auftraege wecken und anstossen.
- *  2. Jede Sparte, die heute noch keinen Auftrag hat, noch einmal planen.
- *  3. Was fertig gerendert, aber nicht gepostet ist, nachposten.
+ *  1. Jede Sparte, die heute noch keinen Auftrag hat, noch einmal planen.
+ *  2. Was fertig gerendert, aber nicht gepostet ist, nachposten.
+ *  3. Wartende Auftraege direkt abarbeiten (rendern + posten, ohne Selbstaufruf).
  *  4. Sounds auffuellen, wenn der letzte Zufluss zu lange her ist.
+ *  5. Neue Clips auswerten.
+ *
+ * Laeuft stuendlich von 09:00 bis 16:00 UTC: jeder Lauf beginnt mit frischer
+ * Verschachtelungstiefe und schafft ein bis zwei Auftraege.
  *
  * Er legt nie etwas doppelt an: geplant wird nur, wo heute noch nichts steht.
  */
@@ -61,13 +65,8 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ error: "Nicht autorisiert." }, { status: 401 });
   }
 
-  const baseUrl = baseUrlFromRequest(request);
   const getan: string[] = [];
   const lauf = Date.now();
-
-  // 1. Liegengebliebenes zuerst.
-  const geweckt = await weckeWartende(baseUrl).catch(() => null);
-  if (geweckt) getan.push("liegengebliebenen Auftrag angestossen");
 
   // 2. Nachplanen, wo heute nichts entstanden ist.
   const erlaubt = new Set(erlaubteTrackKeys());
@@ -93,9 +92,6 @@ export async function GET(request: NextRequest) {
     if (ergebnis.jobIds.length) getan.push(`${sparte}: ${ergebnis.jobIds.length} Auftrag/Auftraege nachgeplant`);
   }
 
-  const gestartet = await starteWartende(baseUrl).catch(() => null);
-  if (gestartet) getan.push("wartenden Auftrag gestartet");
-
   // 3. Fertig, aber nicht gepostet.
   await holeRueckstandNach().catch((err) =>
     logActivity(
@@ -104,12 +100,27 @@ export async function GET(request: NextRequest) {
     ),
   );
 
-  // 4. Sounds - zuletzt, das dauert am laengsten.
+  // 4. Wartende Auftraege direkt hier abarbeiten: rendern und posten, ohne
+  //    Selbstaufruf. Vercel lehnt verschachtelte Anstoesse ab der fuenften
+  //    Stufe mit 508 ab - die alte Kette riss deshalb nach wenigen Auftraegen
+  //    und der Rest blieb liegen, bis jemand das Dashboard oeffnete. Dieser
+  //    Lauf kommt stuendlich (siehe vercel.json) und beginnt jedes Mal bei Tiefe 1.
+  try {
+    const fertig = await arbeiteWartendeAb(lauf + 290_000);
+    if (fertig.length) getan.push(`${fertig.length} Auftrag/Auftraege abgearbeitet`);
+  } catch (err) {
+    await logActivity(
+      `Nachhol-Lauf: Abarbeiten fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`,
+      { level: "error" },
+    );
+  }
+
+  // 5. Sounds - das dauert am laengsten, deshalb nur mit genug Restzeit.
   const stand = await bibliotheksStand().catch(() => null);
   const alt = stand
     ? !stand.letzteAufnahme || Date.now() - stand.letzteAufnahme.getTime() > SOUNDS_ALT_MS
     : false;
-  if (alt) {
+  if (alt && Date.now() - lauf < 150_000) {
     try {
       const r = await fuelleSoundBibliothek();
       getan.push(r.status === 200 ? "Sounds aufgefuellt" : `Sound-Zufluss fehlgeschlagen (${r.status})`);
@@ -121,7 +132,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // 5. Neue Clips auswerten - ganz zuletzt, mit der Zeit, die noch bleibt.
+  // 6. Neue Clips auswerten - ganz zuletzt, mit der Zeit, die noch bleibt.
   //
   // Ein Clip, den niemand auswertet, kommt in keinem Video vor: neu
   // hochgeladene Clips lagen so tagelang brach, und die Auswahl drehte sich
