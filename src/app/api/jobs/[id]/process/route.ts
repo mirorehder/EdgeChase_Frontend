@@ -1,7 +1,13 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { nextQueuedJobId, processJob } from "@/lib/pipeline";
-import { RENDER_LEBT_MS, baseUrlFromRequest, dispatchJob, dispatchPost } from "@/lib/dispatch";
+import {
+  MAX_KETTE_TIEFE,
+  RENDER_LEBT_MS,
+  baseUrlFromRequest,
+  dispatchJob,
+  dispatchPost,
+} from "@/lib/dispatch";
 import { istBerechtigt } from "@/lib/ingestAuth";
 import { erlaubteTrackKeys } from "@/lib/trackClient";
 
@@ -55,9 +61,14 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
     // Über alle Sparten DIESER App hinweg (nextQueuedJobId): der Zeitplan legt
     // erst das Werbevideo an und danach die Edits. Aufträge der anderen App
     // bleiben ausgenommen - sie gehören zu ihrem eigenen Konto.
+    //
+    // Nur bis zu einer festen Tiefe: Vercel lehnt zu lange Ketten mit 508 ab
+    // (siehe MAX_KETTE_TIEFE). Was darueber hinaus wartet, holt der naechste
+    // Nachhol-Lauf.
+    const tiefe = Number(request.headers.get("x-kette-tiefe") ?? 0) || 0;
     const naechster = await nextQueuedJobId();
-    if (naechster && naechster !== params.id) {
-      await dispatchJob(naechster, baseUrlFromRequest(request));
+    if (naechster && naechster !== params.id && tiefe < MAX_KETTE_TIEFE) {
+      await dispatchJob(naechster, baseUrlFromRequest(request), tiefe + 1);
     }
 
     return NextResponse.json({

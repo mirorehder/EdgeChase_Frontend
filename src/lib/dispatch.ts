@@ -33,8 +33,8 @@ const ANSTOSS_MS = 1500;
  * setzt Vercel selbst), geht er mit, damit der Deployment-Schutz den
  * Selbstaufruf nicht abfängt.
  */
-async function anstossen(url: string, videoId?: string): Promise<void> {
-  const headers: Record<string, string> = { "x-api-key": env.cronSecret };
+async function anstossen(url: string, videoId?: string, tiefe = 0): Promise<void> {
+  const headers: Record<string, string> = { "x-api-key": env.cronSecret, "x-kette-tiefe": String(tiefe) };
   const bypass = process.env.VERCEL_AUTOMATION_BYPASS_SECRET;
   if (bypass) headers["x-vercel-protection-bypass"] = bypass;
 
@@ -64,6 +64,15 @@ async function anstossen(url: string, videoId?: string): Promise<void> {
 export async function dispatchSoundRefresh(baseUrl: string): Promise<void> {
   await anstossen(`${baseUrl}/api/sounds/refresh`);
 }
+
+/**
+ * Wie viele Auftraege hoechstens aus einem Anstoss nacheinander entstehen
+ * (Tiefe 0 und 1). Vercel lehnt Anfragen ab etwa der fuenften Verschachtelung
+ * mit 508 INFINITE_LOOP_DETECTED ab: Zeitplan, zwei Auftraege, Posten und die
+ * Gutschein-Anmeldung sind genau fuenf. Alles Weitere erledigt der naechste
+ * Nachhol-Lauf mit frischer Tiefe (siehe abarbeiten.ts).
+ */
+export const MAX_KETTE_TIEFE = 1;
 
 /** So oft wird ein Auftrag angestossen, bis er nachweislich uebernommen wurde. */
 const ANSTOSS_VERSUCHE = 3;
@@ -109,9 +118,9 @@ async function wurdeUebernommen(jobId: string): Promise<boolean> {
  * Aufruf des Dashboards (oder ein externer Pinger) holte ihn wieder. Jetzt sieht
  * der Aufrufer selbst nach, und scheitert es dreimal, steht das im Protokoll.
  */
-export async function dispatchJob(jobId: string, baseUrl: string): Promise<void> {
+export async function dispatchJob(jobId: string, baseUrl: string, tiefe = 0): Promise<void> {
   for (let versuch = 1; versuch <= ANSTOSS_VERSUCHE; versuch++) {
-    await anstossen(`${baseUrl}/api/jobs/${jobId}/process`, jobId);
+    await anstossen(`${baseUrl}/api/jobs/${jobId}/process`, jobId, tiefe);
     if (await wurdeUebernommen(jobId).catch(() => true)) return;
   }
   const job = await prisma.promoVideo
@@ -157,7 +166,7 @@ const VERWAIST_AB_MS = 3 * 60 * 1000;
  * später erneut - und jeder Durchlauf kostet einen Lambda-Render. Nach zwei
  * Stunden ist offensichtlich, dass es nicht am Zufall liegt.
  */
-const WIEDERBELEBUNG_BIS_MS = 2 * 60 * 60 * 1000;
+export const WIEDERBELEBUNG_BIS_MS = 2 * 60 * 60 * 1000;
 
 /**
  * Holt liegengebliebene Aufträge zurück in die Kette.
