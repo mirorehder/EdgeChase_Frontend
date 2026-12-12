@@ -1,11 +1,16 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { env } from "@/lib/env";
-import { planDailyJob, planViralRun } from "@/lib/pipeline";
+import {
+  analyzeUnanalyzedClips,
+  planDailyJob,
+  planViralRun,
+  syncClipLibrary,
+} from "@/lib/pipeline";
 import { baseUrlFromRequest, starteWartende, weckeWartende } from "@/lib/dispatch";
 import { logActivity } from "@/lib/activity";
 import { ZEITPLAN_SPARTEN } from "@/lib/viralSchedule";
-import { erlaubteTrackKeys, type Track } from "@/lib/trackClient";
+import { clipSparte, erlaubteTrackKeys, type Track } from "@/lib/trackClient";
 import { holeRueckstandNach } from "@/lib/postAuto";
 import { bibliotheksStand } from "@/lib/soundBibliothek";
 import { fuelleSoundBibliothek } from "@/lib/soundRefresh";
@@ -17,6 +22,10 @@ export const dynamic = "force-dynamic";
 const HEUTE_FENSTER_MS = 20 * 60 * 60 * 1000;
 /** So alt darf der letzte Sound-Zufluss sein, bevor nachgeholt wird. */
 const SOUNDS_ALT_MS = 30 * 60 * 60 * 1000;
+/** Bis hierher darf der Lauf Clips analysieren - Vercel raeumt bei 300 s ab. */
+const ANALYSE_ENDE_MS = 250_000;
+/** Pro Sparte und Lauf: etwa ein Clip dauert 45 s. */
+const ANALYSE_JE_SPARTE = 5;
 
 async function heuteGeplant(track: Track): Promise<boolean> {
   const n = await prisma.promoVideo.count({
@@ -54,6 +63,7 @@ export async function GET(request: NextRequest) {
 
   const baseUrl = baseUrlFromRequest(request);
   const getan: string[] = [];
+  const lauf = Date.now();
 
   // 1. Liegengebliebenes zuerst.
   const geweckt = await weckeWartende(baseUrl).catch(() => null);
@@ -107,6 +117,31 @@ export async function GET(request: NextRequest) {
       await logActivity(
         `Nachhol-Lauf: Sound-Zufluss abgebrochen: ${err instanceof Error ? err.message : String(err)}`,
         { level: "error" },
+      );
+    }
+  }
+
+  // 5. Neue Clips auswerten - ganz zuletzt, mit der Zeit, die noch bleibt.
+  //
+  // Ein Clip, den niemand auswertet, kommt in keinem Video vor: neu
+  // hochgeladene Clips lagen so tagelang brach, und die Auswahl drehte sich
+  // weiter um dieselben alten. Hier wird erst der Drive-Ordner abgeglichen,
+  // dann ausgewertet, was noch nie ausgewertet wurde (alte Bewertungen werden
+  // NICHT ungefragt neu vermessen - das bleibt dem Knopf im Dashboard).
+  for (const sparte of [...erlaubt].filter((s) => clipSparte(s) === s)) {
+    const rest = ANALYSE_ENDE_MS - (Date.now() - lauf);
+    if (rest < 60_000) break;
+    try {
+      await syncClipLibrary(sparte);
+      const fertig = await analyzeUnanalyzedClips(ANALYSE_JE_SPARTE, sparte, {
+        nurNeue: true,
+        zeitMs: rest - 45_000,
+      });
+      if (fertig.length) getan.push(`${sparte}: ${fertig.length} neue(r) Clip(s) ausgewertet`);
+    } catch (err) {
+      await logActivity(
+        `Nachhol-Lauf: Clips auswerten fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`,
+        { level: "error", track: sparte },
       );
     }
   }
