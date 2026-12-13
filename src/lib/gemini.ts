@@ -713,9 +713,18 @@ export async function selectViralScenes(
    * Hinweis blind fuer den eigentlichen Wunsch.
    */
   themenHinweis = "",
+  /** Bekommt, was die Regieanweisung verlangt und die Bibliothek nicht hergibt. */
+  beiHinweis?: (hinweis: string) => void | Promise<void>,
 ): Promise<string[]> {
   try {
-    return await selectViralScenesMitModell(candidates, desiredCount, hookText, themenHinweis);
+    const { ids, hinweis } = await selectViralScenesMitModell(
+      candidates,
+      desiredCount,
+      hookText,
+      themenHinweis,
+    );
+    if (hinweis && beiHinweis) await beiHinweis(hinweis);
+    return ids;
   } catch (err) {
     // Das Modell ordnet hier nur - die Auswahl selbst steht schon fest, weil
     // die Kandidatenliste nach Bewertung sortiert hereinkommt. Faellt Gemini
@@ -764,8 +773,11 @@ async function selectViralScenesMitModell(
   desiredCount: number,
   hookText: string,
   themenHinweis = "",
-): Promise<string[]> {
+): Promise<{ ids: string[]; hinweis: string }> {
   const ai = client();
+  const mitRegie = themenHinweis.trim().length > 0;
+  /** Mit Regieanweisung darf sie die Anzahl bestimmen - sonst gilt die Vorgabe. */
+  const hoechstens = mitRegie ? Math.max(desiredCount, 10) : desiredCount;
 
   const candidateList = candidates.map(kandidatenZeile).join("\n");
 
@@ -793,14 +805,22 @@ Du stellst einen schnell geschnittenen Parkour-Edit zusammen. Jede Einstellung z
 Verfügbare Clips - der Text hinter jedem Eintrag beschreibt genau diese eine Sekunde, nicht den ganzen Clip:
 ${candidateList}
 
-Wähle genau ${desiredCount} IDs aus dieser Liste und bringe sie in die Reihenfolge, in der sie im Video erscheinen sollen.
+${
+    mitRegie
+      ? `Wähle ${desiredCount} IDs aus dieser Liste - oder so viele, wie die Regieanweisung verlangt (höchstens 10) - und bringe sie in die Reihenfolge, in der sie im Video erscheinen sollen.
 
-Die Liste ist bereits vorsortiert. In dieser Reihenfolge stecken schon drei Dinge: die Bewertung, die von Hand gezogene Reihenfolge und wie lange ein Clip nicht mehr verwendet wurde. Du musst sie NICHT noch einmal nach Krassheit sortieren - tu das nicht, sonst kommen Tag für Tag dieselben Clips heraus.
+DIE REGIEANWEISUNG IST VERBINDLICH. Sie bestimmt Anzahl, Position („als erster Clip“, „zum Schluss“) und Art der Clips (z. B. ein Fail, ein bestimmter Trick). Sie schlägt die Reihenfolgeregeln weiter unten („der erste Clip muss beeindrucken“, „ein starker Trick ans Ende“): verlangt sie einen Fail zum Schluss, steht ein Fail am Ende, auch wenn ein anderer Clip stärker wäre. Verlangt sie eine Anzahl, gilt diese statt ${desiredCount}.
+Die Liste enthält ALLE in Frage kommenden Clips der Bibliothek. Such gezielt nach dem, was verlangt wird, und lies die Beschreibungen dafür genau - „FAIL“ in der Zeile bedeutet Sturz oder Fehlversuch. Gibt es für etwas Verlangtes keinen passenden Clip, nimm den nächstbesten und schreibe in „nichtErfuellt“ in einem Satz, was gefehlt hat. Sonst lass „nichtErfuellt“ leer.
+`
+      : `Wähle genau ${desiredCount} IDs aus dieser Liste und bringe sie in die Reihenfolge, in der sie im Video erscheinen sollen.
 
+Die Liste ist eine Auswahl aus der Bibliothek, bereits nach Bewertung sortiert. Nimm nicht stur die obersten: die Plätze verteilen sich über die ganze Liste, damit nicht Tag für Tag dieselben Clips herauskommen.
+`
+  }
 Regeln für die Auswahl:
 - Passung zur Aussage vor Krassheit. Ein etwas schwächerer Clip, der die Aussage trägt, ist besser als ein starker, der daneben liegt.
 - Ort, Umgebung, Tageszeit, Untergrund und Bildähnlichkeit zählen ausdrücklich NICHT. Es geht nicht darum, ein Original nachzustellen, sondern dieselbe Sache zu erzählen. Ein Backflip von einer Mauer erfüllt dieselbe Aufgabe wie einer vom Sprungbrett.
-- Nimm ruhig aus der ganzen Liste, nicht nur von oben. Die vorderen Plätze stehen dort auch deshalb, weil sie lange nicht dran waren.
+- Nimm ruhig aus der ganzen Liste, nicht nur von oben.
 
 Regeln für die Reihenfolge:
 - Der erste Clip entscheidet, ob jemand weiterschaut: er muss sofort beeindrucken.
@@ -816,13 +836,19 @@ Gib ausschliesslich IDs aus der Liste zurück.`;
       responseMimeType: "application/json",
       responseSchema: {
         type: Type.OBJECT,
-        properties: { selectedClipIds: { type: Type.ARRAY, items: { type: Type.STRING } } },
+        properties: {
+          selectedClipIds: { type: Type.ARRAY, items: { type: Type.STRING } },
+          nichtErfuellt: { type: Type.STRING },
+        },
         required: ["selectedClipIds"],
       },
     },
   });
 
-  const raw = JSON.parse(response.text ?? "{}") as { selectedClipIds?: string[] };
+  const raw = JSON.parse(response.text ?? "{}") as {
+    selectedClipIds?: string[];
+    nichtErfuellt?: string;
+  };
   const known = new Set(candidates.map((c) => c.id));
   const picked = Array.from(new Set((raw.selectedClipIds ?? []).filter((id) => known.has(id))));
 
@@ -833,7 +859,7 @@ Gib ausschliesslich IDs aus der Liste zurück.`;
     if (!picked.includes(candidate.id)) picked.push(candidate.id);
   }
 
-  return picked.slice(0, desiredCount);
+  return { ids: picked.slice(0, hoechstens), hinweis: (raw.nichtErfuellt ?? "").trim() };
 }
 
 // ---------------------------------------------------------------------------
