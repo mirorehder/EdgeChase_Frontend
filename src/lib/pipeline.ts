@@ -900,6 +900,13 @@ export async function viraleKandidaten(
   wantedCount: number,
   ausgeschlossen: string[],
   zufall: () => number = Math.random,
+  /**
+   * Mit Regieanweisung: der Kreis ist breit (bis 40 Clips) statt ausgelost auf
+   * 15. Verlangt die Anweisung "ein Double Kong" oder "ein Fail zum Schluss",
+   * muss ein solcher Clip ueberhaupt zur Wahl stehen - in einem zufaelligen
+   * Kreis von 15 ist er es meist nicht, und die Anweisung blieb wirkungslos.
+   */
+  breit = false,
 ) {
   // Die Clip-Bibliothek der Sparte - bei den Interaktions-Reels die der Promo-Sparte.
   const quelle = clipSparte(track);
@@ -936,9 +943,12 @@ export async function viraleKandidaten(
 
   const verlauf = await juengsterVerlauf(track, EROEFFNUNG_SPERRE_VIDEOS);
   const stufe = waehlbareClips(alle, (c) => bewertungVon(c, track), verlauf, {
-    gute,
+    // Breit: die Anweisung entscheidet, nicht die Qualitaetsschwelle - ein
+    // verlangter Fail hat selten 0,6 - und nur die letzten 2 Videos sind gesperrt.
+    gute: breit ? basis : gute,
     basis,
-    noetig: kreisGroesse,
+    noetig: breit ? Math.min(kreisGroesse, 25) : kreisGroesse,
+    ...(breit ? { sperreVideos: 2 } : {}),
   });
 
   const gezogen = ziehe(
@@ -952,7 +962,7 @@ export async function viraleKandidaten(
         neu: c.lastUsedAt === null,
       }),
     })),
-    kreisGroesse,
+    breit ? BREITER_KREIS : kreisGroesse,
     zufall,
   );
 
@@ -1009,6 +1019,9 @@ const VIRAL_POOL_SPARE = 6;
  * verlangt ein Konzept mehr Einstellungen, gewinnt wantedCount + Ersatzleute.
  */
 const ROTIERENDER_KREIS = Number(process.env.VIRAL_ROTATION_POOL ?? 15);
+
+/** Grösse des Kreises, wenn eine Regieanweisung die Auswahl steuert. */
+const BREITER_KREIS = 40;
 
 export interface ViralComposeOptions {
   /** Text des Overlays - stammt aus dem gewählten Konzept. */
@@ -1533,7 +1546,8 @@ export async function composeViralVideo(
     ...(options.excludeClipIds ?? []),
     ...(aufbau ? [aufbau.clipId] : []),
   ];
-  let candidates = await viraleKandidaten(track, wantedCount, ausgeschlossen);
+  const mitRegie = !!options.themeHint?.trim();
+  let candidates = await viraleKandidaten(track, wantedCount, ausgeschlossen, Math.random, mitRegie);
 
   // Reichen die übrigen Clips nicht für ein Video, ist ein zweites Video mit
   // wiederverwendeten Clips immer noch besser als gar keines - aber es soll im
@@ -1543,7 +1557,7 @@ export async function composeViralVideo(
       `Zu wenige unverbrauchte Clips (${candidates.length}) - für dieses Video werden Clips erneut verwendet.`,
       { level: "error", track },
     );
-    candidates = await viraleKandidaten(track, wantedCount, []);
+    candidates = await viraleKandidaten(track, wantedCount, [], Math.random, mitRegie);
   }
 
   if (candidates.length < 3) {
@@ -1582,7 +1596,19 @@ export async function composeViralVideo(
     zielAnzahl,
     options.hookText,
     options.themeHint ?? "",
+    (hinweis) =>
+      logActivity(`${trackLabel(track)}: Regieanweisung nicht voll erfuellbar - ${hinweis}`, {
+        level: "error",
+        track,
+      }),
   );
+  if (mitRegie) {
+    await logActivity(
+      `${trackLabel(track)}: Regieanweisung "${(options.themeHint ?? "").replace(/\n/g, " ").slice(0, 120)}" - ` +
+        `${candidates.length} Clips zur Wahl, ${orderedIds.length} gewaehlt.`,
+      { track },
+    );
+  }
   const byId = new Map(candidates.map((c) => [c.id, c]));
 
   let szenenKandidaten = orderedIds
@@ -1596,7 +1622,9 @@ export async function composeViralVideo(
   // Ohne eigene Eroeffnungsszene eroeffnet, was die Auswahl an die Spitze
   // stellt - und das war oft derselbe Clip. Hat ihn eines der letzten Videos
   // schon eroeffnet, rueckt die erste Alternative nach vorn.
-  if (!aufbau) {
+  // Nicht bei einer Regieanweisung: sie kann die erste Szene ausdruecklich
+  // vorgeben ("als erster Clip ein Double Kong"), das darf nicht umgestellt werden.
+  if (!aufbau && !mitRegie) {
     const verlauf = await juengsterVerlauf(track, EROEFFNUNG_SPERRE_VIDEOS);
     szenenKandidaten = ersteSzeneWechseln(
       szenenKandidaten,
