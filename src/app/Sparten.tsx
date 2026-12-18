@@ -38,6 +38,13 @@ export function Sparten({
   // erste (einzige) als aktiv. Fällt die Liste leer aus, auf "promo" zurück.
   const [aktiv, setAktiv] = useState<Track>(tracks[0]?.key ?? "promo");
 
+  // Sprachvarianten (promo_de, interaktion_de) haben keinen eigenen Reiter:
+  // sie erscheinen als Umschalter "English / Deutsch" innerhalb ihrer Sparte.
+  // Reiter und Karten zeigen deshalb nur die Grundsparten.
+  const reiter = tracks.filter((t) => !t.basis);
+  const aktivBasis: Track = tracks.find((t) => t.key === aktiv)?.basis ?? aktiv;
+  const deutsch = tracks.find((t) => t.basis === aktivBasis) ?? null;
+
   // Beim Umschalten nach oben - sonst steht man in der neuen Sparte mitten im
   // Inhalt, auf der Scrollhöhe der alten.
   //
@@ -56,12 +63,12 @@ export function Sparten({
   return (
     <>
       <nav className="sparten" role="tablist" aria-label="Sparte">
-        {tracks.map((sparte) => (
+        {reiter.map((sparte) => (
           <button
             key={sparte.key}
             role="tab"
-            aria-selected={aktiv === sparte.key}
-            className={`sparte sparte-${sparte.key}${aktiv === sparte.key ? " aktiv" : ""}`}
+            aria-selected={aktivBasis === sparte.key}
+            className={`sparte sparte-${sparte.key}${aktivBasis === sparte.key ? " aktiv" : ""}`}
             onClick={() => setAktiv(sparte.key)}
           >
             <span className="sparte-titel">{sparte.label}</span>
@@ -79,17 +86,37 @@ export function Sparten({
         bleibt dann beim alten Wert der zuletzt geoeffneten Sparte, und der
         Nutzer sieht in allen vier Sparten denselben Stand statt ihres eigenen.
       */}
-      <div key={aktiv} className={`sparte-inhalt sparte-inhalt-${aktiv}`}>
+      <div key={aktiv} className={`sparte-inhalt sparte-inhalt-${aktivBasis}`}>
+        {deutsch && (
+          <div className="sprachwahl" role="tablist" aria-label="Sprache">
+            <button
+              role="tab"
+              aria-selected={aktiv === aktivBasis}
+              className={aktiv === aktivBasis ? "aktiv" : ""}
+              onClick={() => setAktiv(aktivBasis)}
+            >
+              English
+            </button>
+            <button
+              role="tab"
+              aria-selected={aktiv === deutsch.key}
+              className={aktiv === deutsch.key ? "aktiv" : ""}
+              onClick={() => setAktiv(deutsch.key)}
+            >
+              Deutsch
+            </button>
+          </div>
+        )}
         {inhalte[aktiv]}
       </div>
 
       <nav className="tableiste" role="tablist" aria-label="Sparte">
-        {tracks.map((sparte) => (
+        {reiter.map((sparte) => (
           <button
             key={sparte.key}
             role="tab"
-            aria-selected={aktiv === sparte.key}
-            className={`tab tab-${sparte.key}${aktiv === sparte.key ? " aktiv" : ""}`}
+            aria-selected={aktivBasis === sparte.key}
+            className={`tab tab-${sparte.key}${aktivBasis === sparte.key ? " aktiv" : ""}`}
             onClick={() => setAktiv(sparte.key)}
           >
             <SpartenZeichen track={sparte.key} />
@@ -166,6 +193,10 @@ function SpartenZeichen({ track }: { track: Track }) {
           <path d="M12 12.6s-3-1.7-3-3.6a1.7 1.7 0 0 1 3-1.1 1.7 1.7 0 0 1 3 1.1c0 1.9-3 3.6-3 3.6z" />
         </svg>
       );
+    // Die deutschen Fassungen haben keinen eigenen Reiter.
+    case "promo_de":
+    case "interaktion_de":
+      return null;
     // Kleidung: T-Shirt.
     case "clothing":
       return (

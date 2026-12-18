@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { env } from "@/lib/env";
 import { prisma } from "@/lib/db";
-import { TRACK_LISTE, bewertungsart, type Track } from "@/lib/trackClient";
+import { TRACK_LISTE, basisSparte, bewertungsart, clipSparte, type Track } from "@/lib/trackClient";
 import { igZugang, pruefeZugang, pruefeTrialFaehig } from "@/lib/instagram";
 import { getPostZeitplan, postenAktiv, letzteLaeufe, bestandDerSparte, ortstagFuer } from "@/lib/postAuto";
 import { getViralSchedule } from "@/lib/viralSchedule";
@@ -24,16 +24,18 @@ export const dynamic = "force-dynamic";
 async function generierungsDiagnose(track: Track) {
   const plan = await getViralSchedule(track);
   const nachKrassheit = bewertungsart(track) === "krassheit";
+  // Die Clips der Sparte - bei einer deutschen Fassung die ihrer Grundsparte.
+  const clipTrack = clipSparte(track);
   const clipWhere = nachKrassheit
-    ? { track, analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION }, stuntScore: { gte: 0.25 } }
-    : { track, analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION }, apparelScore: { gte: 0.5 } };
+    ? { track: clipTrack, analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION }, stuntScore: { gte: 0.25 } }
+    : { track: clipTrack, analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION }, apparelScore: { gte: 0.5 } };
   const [konzepte, quellordnerAktiv, tauglicheClips] = await Promise.all([
     prisma.concept.count({ where: { track } }),
-    prisma.sourceFolder.count({ where: { track, useInVideos: true } }),
+    prisma.sourceFolder.count({ where: { track: clipTrack, useInVideos: true } }),
     prisma.clip.count({ where: clipWhere }),
   ]);
   return {
-    istReelsSparte: track !== "promo",
+    istReelsSparte: basisSparte(track) !== "promo",
     zeitplanAn: plan.enabled,
     videosProTag: plan.videosPerDay,
     conceptMode: plan.conceptMode,

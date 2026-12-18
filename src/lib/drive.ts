@@ -23,6 +23,7 @@ const MIN_VIDEO_BYTES = 100_000;
 // trackClient.ts, damit ihn auch die Oberfläche verwenden kann, ohne diese
 // Datei (und mit ihr googleapis) mitzuziehen.
 export { isTrack, TRACKS, type Track } from "./trackClient";
+import { TRACKS as ALLE_TRACKS } from "./trackClient";
 import type { Track } from "./trackClient";
 
 /**
@@ -222,7 +223,7 @@ export async function listSourceClips(
   for (const w of wurzeln) andereWurzeln.add(w.driveFolderId);
   // Der Ordner aus der Umgebung zählt weiterhin mit: die Promo-Sparte hat
   // keine Einträge in der Ordnertabelle und stünde sonst ungeschützt da.
-  for (const t of ["promo", "viral", "sports", "clothing", "coaching", "serie", "interaktion"] as Track[]) {
+  for (const t of ALLE_TRACKS) {
     if (t !== track) andereWurzeln.add(sourceFolderId(t));
   }
 
@@ -474,6 +475,18 @@ function outputFolderSettings(track: Track): { name: string; pinned: string | nu
         name: process.env.DRIVE_INTERAKTION_OUTPUT_FOLDER_NAME || "EdgeChase Interaktions-Reels",
         pinned: process.env.DRIVE_INTERAKTION_OUTPUT_FOLDER_ID || null,
       };
+    // Die deutschen Fassungen haben je einen eigenen Ausgabeordner - sonst
+    // landeten deutsche und englische Videos im selben Ordner.
+    case "promo_de":
+      return {
+        name: process.env.DRIVE_PROMO_DE_OUTPUT_FOLDER_NAME || "EdgeChase Promo Deutsch",
+        pinned: process.env.DRIVE_PROMO_DE_OUTPUT_FOLDER_ID || null,
+      };
+    case "interaktion_de":
+      return {
+        name: process.env.DRIVE_INTERAKTION_DE_OUTPUT_FOLDER_NAME || "EdgeChase Interaktions-Reels Deutsch",
+        pinned: process.env.DRIVE_INTERAKTION_DE_OUTPUT_FOLDER_ID || null,
+      };
     default:
       return { name: env.driveOutputFolderName, pinned: env.driveOutputFolderId };
   }
@@ -482,8 +495,7 @@ function outputFolderSettings(track: Track): { name: string; pinned: string | nu
 /** Alle Zielordnernamen - sie dürfen beim Einlesen nicht als Quelle auftauchen. */
 function alleOutputFolderNames(): Set<string> {
   return new Set(
-    (["promo", "viral", "sports", "clothing", "coaching", "serie", "interaktion"] as Track[])
-      .map((t) => outputFolderSettings(t).name.toLowerCase()),
+    ALLE_TRACKS.map((t) => outputFolderSettings(t).name.toLowerCase()),
   );
 }
 

@@ -12,7 +12,16 @@
  * Das Verhältnis aus Nutzen und Risiko stimmt nicht. Was der Nutzer liest,
  * steht in TRACKS[].label.
  */
-export type Track = "promo" | "viral" | "sports" | "clothing" | "coaching" | "serie" | "interaktion";
+export type Track =
+  | "promo"
+  | "viral"
+  | "sports"
+  | "clothing"
+  | "coaching"
+  | "serie"
+  | "interaktion"
+  | "promo_de"
+  | "interaktion_de";
 
 /**
  * Wonach die Clips einer Sparte bewertet und ausgewählt werden.
@@ -26,6 +35,14 @@ export type Bewertungsart = "kleidung" | "krassheit";
 
 export interface TrackBeschreibung {
   key: Track;
+  /**
+   * Gesetzt bei einer Sprachvariante: die Sparte, deren deutsche Fassung das
+   * hier ist ("promo_de" gehoert zu "promo"). Die Variante hat alles Eigene
+   * (Einstellungen, Konzepte, Zeitplan, Posts), teilt aber Clips und Logik mit
+   * ihrer Basis und erscheint in der Oberflaeche nicht als eigener Reiter,
+   * sondern als Umschalter "English / Deutsch" innerhalb der Basis.
+   */
+  basis?: Track;
   /** Wie die Sparte in der Oberfläche heisst. */
   label: string;
   /**
@@ -71,6 +88,19 @@ export const TRACK_LISTE: readonly TrackBeschreibung[] = [
     kurz: "Promo",
     label: "Promo-Video-Generator",
     untertitel: "Werbevideos aus dem Shooting-Material",
+    bewertung: "kleidung",
+    nachKonzept: false,
+    referenzUpload: true,
+    eigeneCaption: false,
+    zaehler: false,
+    sofortPosten: false,
+  },
+  {
+    key: "promo_de",
+    basis: "promo",
+    kurz: "Promo DE",
+    label: "Promo-Video-Generator Deutsch",
+    untertitel: "Werbevideos auf Deutsch (Ortstag Basel)",
     bewertung: "kleidung",
     nachKonzept: false,
     referenzUpload: true,
@@ -154,16 +184,49 @@ export const TRACK_LISTE: readonly TrackBeschreibung[] = [
     zaehler: false,
     sofortPosten: false,
   },
+  {
+    key: "interaktion_de",
+    basis: "interaktion",
+    kurz: "Interaktion DE",
+    label: "EdgeChase Interaktions-Reels Deutsch",
+    untertitel: "Folgen, markieren, Video schicken - auf Deutsch (Ortstag Basel)",
+    bewertung: "kleidung",
+    nachKonzept: true,
+    referenzUpload: true,
+    eigeneCaption: true,
+    zaehler: false,
+    sofortPosten: false,
+  },
 ] as const;
 
 export const TRACKS: Track[] = TRACK_LISTE.map((t) => t.key);
 
 /**
- * Auf welcher Sprache die Sparte postet. Promo und Interaktion sprechen das
- * DACH-Publikum an (Deutsch), alle anderen Sparten posten Englisch.
+ * Auf welcher Sprache die Sparte postet. Nur die deutschen Fassungen (promo_de,
+ * interaktion_de) formulieren auf Deutsch - Zielmarkt DACH; alle anderen
+ * Sparten, auch die englischen Fassungen von Promo und Interaktion, auf Englisch.
  */
 export function postetAufDeutsch(track: Track): boolean {
-  return track === "promo" || track === "interaktion";
+  return istDeutsch(track);
+}
+
+/** Ob die Sparte die deutsche Fassung einer anderen ist (promo_de, interaktion_de). */
+export function istDeutsch(track: Track): boolean {
+  return trackBeschreibung(track).basis !== undefined;
+}
+
+/**
+ * Die Grundsparte: fuer eine Sprachvariante die Sparte, zu der sie gehoert,
+ * sonst die Sparte selbst. Damit laesst sich die gemeinsame Logik pruefen
+ * ("ist das ein Promo-Video?"), ohne die Sprache mitzudenken.
+ */
+export function basisSparte(track: Track): Track {
+  return trackBeschreibung(track).basis ?? track;
+}
+
+/** Die deutsche Fassung einer Sparte, falls es eine gibt. */
+export function deutscheFassung(track: Track): Track | null {
+  return TRACK_LISTE.find((t) => t.basis === track)?.key ?? null;
 }
 
 /**
@@ -175,7 +238,8 @@ export function postetAufDeutsch(track: Track): boolean {
  * Sparten haben ihre eigene Bibliothek.
  */
 export function clipSparte(track: Track): Track {
-  return track === "interaktion" ? "promo" : track;
+  const basis = basisSparte(track);
+  return basis === "interaktion" ? "promo" : basis;
 }
 
 export function trackBeschreibung(track: Track): TrackBeschreibung {
@@ -213,7 +277,9 @@ export function erlaubteTrackKeys(): Track[] {
   const roh = (process.env.GENERATOR_TRACKS ?? "").trim();
   if (!roh) return [...TRACKS];
   const gewuenscht = roh.split(/[,;\s]+/).map((s) => s.trim()).filter(Boolean);
-  const erlaubt = TRACKS.filter((t) => gewuenscht.includes(t));
+  // Eine Sprachvariante gehoert immer dazu, wenn ihre Basis dazugehoert - sie
+  // muss nicht eigens in GENERATOR_TRACKS stehen.
+  const erlaubt = TRACKS.filter((t) => gewuenscht.includes(basisSparte(t)));
   // Fällt die Angabe unbrauchbar aus, lieber alle zeigen als eine leere App.
   return erlaubt.length ? erlaubt : [...TRACKS];
 }

@@ -15,7 +15,7 @@
 import type { PromoVideo } from "@prisma/client";
 import { prisma, mitDbWiederholung } from "./db";
 import type { Track } from "./trackClient";
-import { trackBeschreibung, erlaubteTrackKeys } from "./trackClient";
+import { trackBeschreibung, erlaubteTrackKeys, istDeutsch } from "./trackClient";
 import { istVerwendbar } from "./sound";
 import { igZugang, posteReel } from "./instagram";
 import { logActivity } from "./activity";
@@ -44,6 +44,9 @@ export interface PostZeitplanStand {
   hashtags: string;
 }
 
+/** Voreinstellung der deutschen Fassungen - im Dashboard frei aenderbar. */
+export const STANDARD_HASHTAGS_DE = "Streetwear Basel Schweiz Streetstyle Fashion EdgeChase";
+
 export const STANDARD_ZEITPLAN: PostZeitplanStand = {
   enabled: false,
   alsTrialReel: true,
@@ -56,7 +59,12 @@ export const STANDARD_ZEITPLAN: PostZeitplanStand = {
 
 export async function getPostZeitplan(track: Track): Promise<PostZeitplanStand> {
   const z = await prisma.postZeitplan.findUnique({ where: { id: track } });
-  if (!z) return { ...STANDARD_ZEITPLAN };
+  if (!z) {
+    // Die deutschen Fassungen starten mit deutschen Hashtags (zum Anpassen).
+    return istDeutsch(track)
+      ? { ...STANDARD_ZEITPLAN, hashtags: STANDARD_HASHTAGS_DE }
+      : { ...STANDARD_ZEITPLAN };
+  }
   return {
     enabled: z.enabled,
     alsTrialReel: z.alsTrialReel,
@@ -227,6 +235,9 @@ const BASEL_LOCATION_ID = "108671032497097";
 
 export function ortstagFuer(track: Track): string | null {
   const promo = process.env.IG_LOCATION_ID_PROMO?.trim() || null;
+  // Die deutschen Fassungen (Promo und Interaktion) tragen immer den Ortstag
+  // Basel - ihr Publikum ist DACH. Auch ohne die Variable: die ID ist fest.
+  if (istDeutsch(track)) return promo || BASEL_LOCATION_ID;
   if (track === "promo") return promo;
   if (track === "coaching") return process.env.IG_LOCATION_ID_COACHING?.trim() || BASEL_LOCATION_ID;
   return null;
