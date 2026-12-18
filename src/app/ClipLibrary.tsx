@@ -556,6 +556,7 @@ export function ClipLibrary({ track }: { track: Track }) {
                   folders.length > 0 && (
                     <div className="ordner-kopf">
                       <span className="ordner-titel">Ohne Ordner</span>
+                      <span className="ordner-meta">kommen in keinem Video vor - Ordner eintragen und abgleichen</span>
                     </div>
                   )
                 )}

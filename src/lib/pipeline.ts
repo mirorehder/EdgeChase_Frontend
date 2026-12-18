@@ -204,8 +204,31 @@ export async function syncClipLibrary(track: Track = "promo"): Promise<SyncResul
 
   // Nur die Clips dieser Sparte: dieselbe Datei kann in einer anderen Sparte
   // als eigener Clip stehen.
-  const existing = await prisma.clip.findMany({ where: { track }, select: { driveFileId: true } });
+  const existing = await prisma.clip.findMany({
+    where: { track },
+    select: { id: true, driveFileId: true, rootFolderId: true, sourceFolderId: true },
+  });
   const existingIds = new Set(existing.map((c) => c.driveFileId));
+
+  // Die Ordner-Zuordnung bestehender Clips nachziehen. Wird ein Ordner erst
+  // spaeter eingetragen (oder verschoben), standen seine Clips sonst fuer immer
+  // "Ohne Ordner" - und die Auswahl nimmt nur Clips aus eingetragenen Ordnern.
+  const dateiNachId = new Map(driveFiles.map((f) => [f.id, f]));
+  let neuZugeordnet = 0;
+  for (const c of existing) {
+    const datei = dateiNachId.get(c.driveFileId);
+    if (!datei) continue;
+    if (c.rootFolderId === datei.rootFolderId && c.sourceFolderId === datei.folderId) continue;
+    await prisma.clip.update({
+      where: { id: c.id },
+      data: {
+        rootFolderId: datei.rootFolderId,
+        sourceFolderId: datei.folderId,
+        sourceFolderName: datei.folderName,
+      },
+    });
+    neuZugeordnet++;
+  }
 
   // Von Hand vollstaendig geloeschte Clips nicht wieder aufnehmen.
   const geloescht = await prisma.geloeschterClip.findMany({
@@ -264,6 +287,7 @@ export async function syncClipLibrary(track: Track = "promo"): Promise<SyncResul
   await logActivity(
     `${trackLabel(track)}: Ordner abgeglichen, ${driveFiles.length} Clips in Drive, ` +
       `${newFiles.length} neu aufgenommen` +
+      (neuZugeordnet ? `, ${neuZugeordnet} einem Ordner neu zugeordnet` : "") +
       (removed ? `, ${removed} nicht mehr im Ordner und entfernt.` : "."),
     { track },
   );
