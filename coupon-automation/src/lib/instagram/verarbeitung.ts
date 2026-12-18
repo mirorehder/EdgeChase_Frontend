@@ -4,7 +4,7 @@ import { sendePush } from "../push";
 import { erstelleGutschein } from "../wix/coupons";
 import { formuliereAntwort, formuliereOptin } from "./antwort";
 import { antworteAufKommentar, ladeMedia, sendePrivateAntwort, type WebhookKommentar } from "./graph";
-import { leseNameAusHandle, leseNameAusText, spracheAusCaption } from "./namen";
+import { leseNameAusHandle, leseNameAusText, spracheAusCaption, spracheDesReels } from "./namen";
 import { istEchterName } from "./namenspruefung";
 
 /**
@@ -318,11 +318,12 @@ async function fuehreAus(zeile: {
   let dmGesendet = false;
   let dmFehler: string | undefined;
 
+  // Eine Sprache je Reel für alles, was hier rausgeht: öffentliche Antwort und
+  // DM. Sie folgt der Caption, also dem Video (deutscher Hook -> deutsch).
+  const sprache = spracheDesReels(media);
+
   try {
-    await sendePrivateAntwort(
-      zeile.id,
-      formuliereOptin(name, rabatt, media.sprache === "de" ? "de" : "en"),
-    );
+    await sendePrivateAntwort(zeile.id, formuliereOptin(name, rabatt, sprache));
     dmGesendet = true;
   } catch (fehler) {
     dmFehler = fehler instanceof Error ? fehler.message : String(fehler);
@@ -337,7 +338,7 @@ async function fuehreAus(zeile: {
 
   const antwortText = await formuliereAntwort({
     name,
-    sprache: media.sprache === "de" ? "de" : "en",
+    sprache,
     zuletzt: frühere.map((z) => z.antwortText!).filter(Boolean),
     dmGelungen: dmGesendet,
   });

@@ -3,6 +3,7 @@ import { prisma } from "../db";
 import { env } from "../env";
 import { formuliereDm } from "./antwort";
 import { sendeDirektNachricht, type EingehendeNachricht } from "./graph";
+import { spracheDesReels } from "./namen";
 import { holeAktiveGueltigTage, holeAktivenRabatt } from "./verarbeitung";
 
 /**
@@ -128,9 +129,9 @@ export async function verarbeiteEingehendeNachricht(
   // Wiederversand-DM in derselben Sprache läuft wie die Erst-DM.
   const media = await prisma.instagramMedia.findUnique({
     where: { id: kommentar.mediaId },
-    select: { sprache: true },
+    select: { sprache: true, caption: true },
   });
-  const sprache: "de" | "en" = media?.sprache === "de" ? "de" : "en";
+  const sprache = spracheDesReels(media);
 
   // ERSTER PFAD: Zwei-Stufen-DM, Teil 2. Die Person hat die Opt-in-DM
   // bekommen (dmGesendet=true), aber der Code selbst wurde noch nicht

@@ -4,6 +4,7 @@ import { erstelleGutscheinMitAblauf } from "../wix/coupons";
 import {
   type EingehendeInteraktionNachricht,
   type EingehendeNachricht,
+  ladeMedia,
   ladeNutzerProfil,
   sendeDirektNachricht,
 } from "./graph";
@@ -13,7 +14,7 @@ import {
   formuliereInteraktionFolge,
   formuliereInteraktionKommentar,
 } from "./interaktion_antwort";
-import { leseNameAusHandle, leseNameAusText } from "./namen";
+import { leseNameAusHandle, leseNameAusText, spracheAusCaption, spracheDesReels } from "./namen";
 
 /** Wix-Tag für Interaktions-Codes. */
 const GUTSCHEIN_TAG = "Instagram-Interaktion";
@@ -22,8 +23,36 @@ const GUTSCHEIN_TAG = "Instagram-Interaktion";
 const RABATT_VORGABE = 25;
 const STUNDEN_VORGABE = 24;
 
-/** Alle DMs der Interaktions-Kampagne gehen auf Deutsch raus. */
-const SPRACHE: "de" | "en" = "de";
+/**
+ * Sprache aller DMs zu einem Interaktions-Reel: die Sprache des Videos.
+ *
+ * Der Generator postet die deutsche und die englische Fassung getrennt, jede mit
+ * Caption in ihrer Sprache - deutscher Hook-Text, deutsche DMs; englischer
+ * Hook-Text, englische DMs. Maßgeblich ist die Caption: aus dem gespeicherten
+ * Datensatz, sonst frisch von Instagram (ein nicht angemeldetes Reel hat noch
+ * keinen Datensatz). Nur wenn beides fehlt, gilt der gespeicherte Wert, zuletzt
+ * Englisch.
+ */
+async function spracheFuerReel(
+  mediaId: string,
+  datensatz?: { caption?: string | null; sprache?: string | null } | null,
+): Promise<"de" | "en"> {
+  const gespeichert =
+    datensatz ??
+    (await prisma.instagramMedia.findUnique({
+      where: { id: mediaId },
+      select: { caption: true, sprache: true },
+    }));
+  if (gespeichert?.caption?.trim()) return spracheDesReels(gespeichert);
+
+  try {
+    const { caption } = await ladeMedia(mediaId);
+    if (caption?.trim()) return spracheAusCaption(caption);
+  } catch (fehler) {
+    console.warn("Interaktion: Caption des Reels nicht abrufbar", { mediaId, fehler });
+  }
+  return spracheDesReels(gespeichert);
+}
 
 /** Ist die Interaktions-Kampagne eingeschaltet? */
 export async function istInteraktionEingeschaltet(): Promise<boolean> {
@@ -95,6 +124,8 @@ export async function verarbeiteInteraktionDm(
     select: {
       id: true,
       kampagne: true,
+      caption: true,
+      sprache: true,
       interaktionRabatt: true,
       interaktionGueltigStunden: true,
     },
@@ -144,7 +175,7 @@ export async function verarbeiteInteraktionDm(
   const globalCfg = await holeConfig();
   const rabatt = media?.interaktionRabatt ?? globalCfg.rabattProzent;
   const stunden = media?.interaktionGueltigStunden ?? globalCfg.gueltigStunden;
-  const sprache = SPRACHE;
+  const sprache = await spracheFuerReel(mediaId, media);
 
   // Nutzerprofil: Name + Follow-Status
   let nameRaw: string | null = null;
@@ -329,7 +360,10 @@ export async function verarbeiteInteraktionAntwort(
   if (!(await istInteraktionEingeschaltet())) return false;
 
   // Ist es eine Bestätigungs-Antwort?
-  const bestaetigt = /\b(done|ja|yes|folge|follow|ok|yep|si|oui)\b/i.test(nachricht.text.trim());
+  const bestaetigt =
+    /\b(done|ja|yes|yeah|yep|sure|ok|okay|folge\w*|follow\w*|gefolgt|erledigt|fertig|gemacht|klar|jep|jup|japp|jawohl|si|oui)\b/i.test(
+      nachricht.text.trim(),
+    );
   if (!bestaetigt) return false;
 
   // Offene Teilnahme suchen
@@ -344,13 +378,18 @@ export async function verarbeiteInteraktionAntwort(
 
   const media = await prisma.instagramMedia.findUnique({
     where: { id: offen.mediaId },
-    select: { interaktionRabatt: true, interaktionGueltigStunden: true },
+    select: {
+      caption: true,
+      sprache: true,
+      interaktionRabatt: true,
+      interaktionGueltigStunden: true,
+    },
   });
 
   const globalCfg = await holeConfig();
   const rabatt = media?.interaktionRabatt ?? globalCfg.rabattProzent;
   const stunden = media?.interaktionGueltigStunden ?? globalCfg.gueltigStunden;
-  const sprache = SPRACHE;
+  const sprache = await spracheFuerReel(offen.mediaId, media);
 
   // Bei Kommentar-Status: erneut prüfen, ob die Person inzwischen kommentiert hat
   if (offen.status === "wartet_auf_kommentar") {

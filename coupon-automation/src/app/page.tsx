@@ -1,5 +1,6 @@
 import { prisma } from "@/lib/db";
 import { env } from "@/lib/env";
+import { spracheDesReels } from "@/lib/instagram/namen";
 import { EIGENES_KONTO_HINWEIS, istEffektivAktion } from "@/lib/instagram/verarbeitung";
 import { InteraktionSchalter } from "./InteraktionSchalter";
 import { PushEinrichten } from "./PushEinrichten";
@@ -396,7 +397,7 @@ export default async function StartSeite() {
             .map(({ media, eintraege }) => (
               <div className="ig-reel" key={media.id}>
                 <div className="ig-reel-kopf">
-                  <span className="tag">{media.sprache.toUpperCase()}</span>
+                  <span className="tag">{spracheDesReels(media).toUpperCase()}</span>
                   {media.permalink ? (
                     <a href={media.permalink} target="_blank" rel="noreferrer">
                       Reel öffnen ↗
@@ -435,7 +436,7 @@ export default async function StartSeite() {
             {andereMedien.map((media) => (
               <div className="ig-reel" key={media.id}>
                 <div className="ig-reel-kopf">
-                  <span className="tag">{media.sprache.toUpperCase()}</span>
+                  <span className="tag">{spracheDesReels(media).toUpperCase()}</span>
                   {media.permalink ? (
                     <a href={media.permalink} target="_blank" rel="noreferrer">
                       Reel öffnen ↗

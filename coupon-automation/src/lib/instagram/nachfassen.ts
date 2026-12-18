@@ -2,6 +2,7 @@ import { prisma } from "../db";
 import { env } from "../env";
 import { nutzungen } from "../wix/coupons";
 import { sendePrivateAntwort } from "./graph";
+import { spracheDesReels } from "./namen";
 import { holeAktiveGueltigTage, holeAktivenRabatt } from "./verarbeitung";
 
 /**
@@ -146,11 +147,11 @@ async function ladeSprachen(mediaIds: string[]): Promise<Map<string, "de" | "en"
   if (einmalig.length === 0) return new Map();
   const medien = await prisma.instagramMedia.findMany({
     where: { id: { in: einmalig } },
-    select: { id: true, sprache: true },
+    select: { id: true, sprache: true, caption: true },
   });
   const karte = new Map<string, "de" | "en">();
   for (const m of medien) {
-    karte.set(m.id, m.sprache === "de" ? "de" : "en");
+    karte.set(m.id, spracheDesReels(m));
   }
   return karte;
 }

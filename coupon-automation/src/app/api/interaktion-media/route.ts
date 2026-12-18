@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { env } from "@/lib/env";
+import { ladeMedia } from "@/lib/instagram/graph";
+import { spracheAusCaption } from "@/lib/instagram/namen";
 
 /**
  * Registriert ein Reel als Interaktions-Kampagne.
@@ -49,18 +51,34 @@ export async function POST(request: NextRequest) {
     );
   }
 
+  // Caption holen: sie legt die Sprache der DMs fest (deutsches Video -> deutsche
+  // DMs, englisches -> englische). Klappt der Abruf nicht, wird beim ersten
+  // geteilten Reel erneut abgerufen - die Anmeldung scheitert daran nicht.
+  let caption = "";
+  let permalink: string | null = null;
+  try {
+    const daten = await ladeMedia(mediaId);
+    caption = daten.caption ?? "";
+    permalink = daten.permalink ?? null;
+  } catch (fehler) {
+    console.warn("interaktion-media: Caption nicht abrufbar", { mediaId, fehler });
+  }
+  const sprache = caption ? spracheAusCaption(caption) : "en";
+
   const media = await prisma.instagramMedia.upsert({
     where: { id: mediaId },
     create: {
       id: mediaId,
-      caption: "",
+      caption,
+      permalink,
       istAktion: false,
-      sprache: "de",
+      sprache,
       kampagne: "interaktion",
       interaktionRabatt: typeof rabattProzent === "number" ? rabattProzent : null,
       interaktionGueltigStunden: typeof gueltigStunden === "number" ? gueltigStunden : null,
     },
     update: {
+      ...(caption ? { caption, permalink, sprache } : {}),
       kampagne: "interaktion",
       interaktionRabatt: typeof rabattProzent === "number" ? rabattProzent : undefined,
       interaktionGueltigStunden:
@@ -68,5 +86,11 @@ export async function POST(request: NextRequest) {
     },
   });
 
-  return NextResponse.json({ ok: true, mediaId: media.id, kampagne: media.kampagne });
+  console.log("interaktion-media: angemeldet", { mediaId: media.id, sprache: media.sprache });
+  return NextResponse.json({
+    ok: true,
+    mediaId: media.id,
+    kampagne: media.kampagne,
+    sprache: media.sprache,
+  });
 }
