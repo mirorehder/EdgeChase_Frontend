@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { env } from "@/lib/env";
 import { planDailyJob, planViralRun } from "@/lib/pipeline";
-import { baseUrlFromRequest, dispatchSoundRefresh, starteWartende, weckeWartende } from "@/lib/dispatch";
+import { baseUrlFromRequest, dispatchSoundRefresh } from "@/lib/dispatch";
+import { arbeiteWartendeAb } from "@/lib/abarbeiten";
 import { logActivity } from "@/lib/activity";
 import { ZEITPLAN_SPARTEN } from "@/lib/viralSchedule";
 import { erlaubteTrackKeys } from "@/lib/trackClient";
@@ -35,8 +36,7 @@ export async function GET(request: NextRequest) {
 
   const baseUrl = baseUrlFromRequest(request);
 
-  // Ein liegengebliebener Auftrag vom Vortag geht als Erstes wieder los.
-  await weckeWartende(baseUrl).catch(() => null);
+  const lauf = Date.now();
 
   // Nur die Sparten dieses Deployments (GENERATOR_TRACKS): so planen zwei
   // getrennte Apps (z.B. EdgeChase und Doc Meiro) nicht beide dieselben
@@ -104,10 +104,6 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  // Sofort anstossen, nicht erst am Ende: die Planung der Reels-Sparten ruft
-  // für jedes Konzept Gemini auf und kann selbst Minuten dauern.
-  const zuerst = await starteWartende(baseUrl).catch(() => null);
-
   // Jede Sparte mit Zeitplan wird einzeln geplant. Eine abgeschaltete meldet
   // das nur und kostet nichts; scheitert eine, laufen die anderen weiter -
   // sonst risse ein Konzeptfehler in einer Sparte den ganzen Tag mit.
@@ -121,15 +117,24 @@ export async function GET(request: NextRequest) {
     if (!viral.hinweis && ergebnis.hinweis) viral.hinweis = ergebnis.hinweis;
   }
 
-  // Falls der Render des Werbevideos schneller fertig war als diese Planung,
-  // ist die Kette ins Leere gelaufen - dann geht es hier weiter.
-  const danach = await starteWartende(baseUrl).catch(() => null);
+  // Die wartenden Auftraege direkt hier abarbeiten (rendern und posten), nicht
+  // per Selbstaufruf: der Anstoss aus dem Zeitplan wurde Tag fuer Tag nicht
+  // uebernommen ("nach 3 Anstoessen nicht uebernommen"), und das Video lag bis
+  // zum Oeffnen der App. Reicht die Restzeit nicht, holt es der stuendliche
+  // Nachhol-Lauf.
+  const abgearbeitet = await arbeiteWartendeAb(lauf + 290_000).catch(async (err) => {
+    await logActivity(
+      `Tageslauf: Abarbeiten fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`,
+      { level: "error" },
+    );
+    return [] as string[];
+  });
 
   return NextResponse.json({
     jobId,
     promoFehler,
     reelAuftraege: viral.jobIds.length,
     hinweis: viral.hinweis,
-    gestartet: zuerst ?? danach ?? null,
+    abgearbeitet: abgearbeitet.length,
   });
 }

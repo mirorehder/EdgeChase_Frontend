@@ -23,8 +23,10 @@ export const dynamic = "force-dynamic";
 const HEUTE_FENSTER_MS = 20 * 60 * 60 * 1000;
 /** So alt darf der letzte Sound-Zufluss sein, bevor nachgeholt wird. */
 const SOUNDS_ALT_MS = 30 * 60 * 60 * 1000;
-/** So lange darf die Auswertung neuer Clips je Lauf dauern. */
-const ANALYSE_FENSTER_MS = 100_000;
+/** Bis hierher darf der Lauf Clips auswerten - Vercel raeumt bei 300 s ab. */
+const ANALYSE_ENDE_MS = 285_000;
+/** Mindestens so viel Restzeit braucht ein Clip, damit er begonnen wird. */
+const ANALYSE_MIN_REST_MS = 150_000;
 /** Pro Sparte und Lauf: etwa ein Clip dauert 45 s. */
 const ANALYSE_JE_SPARTE = 5;
 
@@ -119,35 +121,7 @@ export async function GET(request: NextRequest) {
     ),
   );
 
-  // 4. Neue Clips auswerten - vor dem Abarbeiten, aber hoechstens 100 Sekunden.
-  //    Sonst verhungert die Auswertung, solange ein Rueckstau an Auftraegen
-  //    jeden Lauf bis zur Zeitgrenze fuellt.
-  //
-  // Ein Clip, den niemand auswertet, kommt in keinem Video vor: neu
-  // hochgeladene Clips lagen so tagelang brach, und die Auswahl drehte sich
-  // weiter um dieselben alten. Hier wird erst der Drive-Ordner abgeglichen,
-  // dann ausgewertet, was noch nie ausgewertet wurde (alte Bewertungen werden
-  // NICHT ungefragt neu vermessen - das bleibt dem Knopf im Dashboard).
-  const analyseBis = Date.now() + ANALYSE_FENSTER_MS;
-  for (const sparte of [...erlaubt].filter((s) => clipSparte(s) === s)) {
-    const rest = analyseBis - Date.now();
-    if (rest < 20_000) break;
-    try {
-      await syncClipLibrary(sparte);
-      const fertig = await analyzeUnanalyzedClips(ANALYSE_JE_SPARTE, sparte, {
-        nurNeue: true,
-        zeitMs: rest,
-      });
-      if (fertig.length) getan.push(`${sparte}: ${fertig.length} neue(r) Clip(s) ausgewertet`);
-    } catch (err) {
-      await logActivity(
-        `Nachhol-Lauf: Clips auswerten fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`,
-        { level: "error", track: sparte },
-      );
-    }
-  }
-
-  // 5. Wartende Auftraege direkt hier abarbeiten: rendern und posten, ohne
+  // 4. Wartende Auftraege direkt hier abarbeiten - zuerst, vor allem anderen Aufschiebbaren: rendern und posten, ohne
   //    Selbstaufruf. Vercel lehnt verschachtelte Anstoesse ab der fuenften
   //    Stufe mit 508 ab - die alte Kette riss deshalb nach wenigen Auftraegen
   //    und der Rest blieb liegen, bis jemand das Dashboard oeffnete. Dieser
@@ -162,7 +136,7 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  // 6. Sounds - das dauert am laengsten, deshalb nur mit genug Restzeit.
+  // 5. Sounds - das dauert am laengsten, deshalb nur mit genug Restzeit.
   const stand = await bibliotheksStand().catch(() => null);
   const alt = stand
     ? !stand.letzteAufnahme || Date.now() - stand.letzteAufnahme.getTime() > SOUNDS_ALT_MS
@@ -175,6 +149,36 @@ export async function GET(request: NextRequest) {
       await logActivity(
         `Nachhol-Lauf: Sound-Zufluss abgebrochen: ${err instanceof Error ? err.message : String(err)}`,
         { level: "error" },
+      );
+    }
+  }
+
+  // 7. Neue Clips auswerten - ganz zuletzt und nur mit genug Restzeit.
+  //
+  // Frueher stand das VOR dem Abarbeiten. Dann haengte eine Datei bei Gemini in
+  // PROCESSING, jeder Versuch kostete drei Minuten, und fuer das Rendern der
+  // wartenden Videos blieb nichts uebrig - stuendlich, einen ganzen Tag lang
+  // (18.12.: das Doc-Meiro-Video lag bis zum Oeffnen der App auf "wartet",
+  // waehrend der Lauf Coaching-Clips auszuwerten versuchte). Die Auswertung ist
+  // aufschiebbar, ein wartendes Video nicht.
+  //
+  // Ein Clip braucht bis zu ~145 s (Upload, Verarbeitung, Auswertung). Er wird
+  // nur begonnen, wenn das noch hineinpasst, und ein zweiter nur bei viel Zeit.
+  const analyseSparten = [...erlaubt].filter((s) => clipSparte(s) === s);
+  for (const sparte of analyseSparten) {
+    const rest = ANALYSE_ENDE_MS - (Date.now() - lauf);
+    if (rest < ANALYSE_MIN_REST_MS) break;
+    try {
+      await syncClipLibrary(sparte);
+      const fertig = await analyzeUnanalyzedClips(ANALYSE_JE_SPARTE, sparte, {
+        nurNeue: true,
+        zeitMs: rest - ANALYSE_MIN_REST_MS,
+      });
+      if (fertig.length) getan.push(`${sparte}: ${fertig.length} neue(r) Clip(s) ausgewertet`);
+    } catch (err) {
+      await logActivity(
+        `Nachhol-Lauf: Clips auswerten fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`,
+        { level: "error", track: sparte },
       );
     }
   }
