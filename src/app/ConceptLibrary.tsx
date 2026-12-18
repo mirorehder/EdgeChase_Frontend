@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { bewertungsart, trackBeschreibung, type Track } from "@/lib/trackClient";
+import { basisSparte, bewertungsart, trackBeschreibung, type Track } from "@/lib/trackClient";
 import { soundBeschriftung, soundEingabePruefen, istVerwendbar } from "@/lib/sound";
 import { PostWahl } from "./PostWahl";
 
@@ -480,7 +480,7 @@ export function ConceptLibrary({ track }: { track: Track }) {
             </span>
           </label>
 
-          {track !== "promo" && (
+          {basisSparte(track) !== "promo" && (
             <label className="schalter" style={{ alignItems: "flex-start" }}>
               <input
                 type="checkbox"

@@ -14,7 +14,7 @@
  * gegen Instagram prüfen. Er ist nach der dokumentierten API gebaut; der erste
  * echte Post gehört an einem Testkonto (Trial-Reel) gegengeprüft.
  */
-import { erlaubteTrackKeys, type Track } from "./trackClient";
+import { basisSparte, erlaubteTrackKeys, type Track } from "./trackClient";
 
 const GRAPH = "https://graph.facebook.com/v21.0";
 
@@ -67,15 +67,20 @@ export function igZugang(track: Track): IgZugang | null {
   // Sparte ueber den Rueckfall auf IG_TOKEN auf dem Konto DIESER App landen.
   if (!erlaubteTrackKeys().includes(track)) return null;
   const suffix = track.toUpperCase();
+  // Eine deutsche Fassung postet vom Konto ihrer Grundsparte, solange sie keine
+  // eigenen Werte hat (IG_TOKEN_PROMO_DE gaebe ihr ein eigenes Konto).
+  const basisSuffix = basisSparte(track).toUpperCase();
   // "coaching" und "serie" posten vom Doc-Meiro-Konto, solange keine eigenen Werte da sind.
   const rueckfall = track === "coaching" || track === "serie" ? "VIRAL" : null;
   const token =
     process.env[`IG_TOKEN_${suffix}`] ||
+    process.env[`IG_TOKEN_${basisSuffix}`] ||
     (rueckfall && process.env[`IG_TOKEN_${rueckfall}`]) ||
     process.env.IG_TOKEN ||
     "";
   const igUserId =
     process.env[`IG_USER_ID_${suffix}`] ||
+    process.env[`IG_USER_ID_${basisSuffix}`] ||
     (rueckfall && process.env[`IG_USER_ID_${rueckfall}`]) ||
     process.env.IG_USER_ID ||
     "";

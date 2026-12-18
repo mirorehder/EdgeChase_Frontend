@@ -6,7 +6,8 @@ import {
   createViralJobFromConcept,
   erzeugeSerienVideo,
 } from "@/lib/pipeline";
-import type { Track } from "@/lib/trackClient";
+import { basisSparte, type Track } from "@/lib/trackClient";
+import { trackFromValue } from "@/lib/trackParam";
 
 export const maxDuration = 120;
 export const dynamic = "force-dynamic";
@@ -49,7 +50,7 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
 
     // Virale Edits gehen einen anderen Weg: dort liefert das Konzept nur den
     // Text, die Auswahl richtet sich nach den Höhepunkten der Parkour-Clips.
-    if (concept.track !== "promo") {
+    if (basisSparte(trackFromValue(concept.track)) !== "promo") {
       return NextResponse.json({
         jobId: await createViralJobFromConcept(concept.id, { autoPost: posten }),
       });

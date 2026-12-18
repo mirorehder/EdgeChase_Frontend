@@ -1,4 +1,5 @@
 import { prisma } from "./db";
+import { istDeutsch, type Track } from "./trackClient";
 
 export type TextQuelle = "ki" | "eigene";
 
@@ -35,6 +36,15 @@ export const REFERENCE_HOOK_TEXT = [
   "their name in it",
 ].join("\n");
 
+/** Die deutsche Fassung des Referenztextes - zum Selbstanpassen in den Einstellungen. */
+export const REFERENCE_HOOK_TEXT_DE = [
+  "Kleine Marke:",
+  "die ersten 30, die ihren",
+  "Namen kommentieren,",
+  "bekommen einen Rabattcode",
+  "mit ihrem Namen",
+].join("\n");
+
 const DEFAULTS: DailySettings = {
   hookMode: "eigene",
   hookTexts: [REFERENCE_HOOK_TEXT],
@@ -49,6 +59,21 @@ const DEFAULTS: DailySettings = {
   videoVolume: 1,
   enabled: true,
 };
+
+/**
+ * Die Zeile der Sparte in der Tabelle. Die urspruengliche Promo-Sparte behaelt
+ * ihre Zeile "default" - so bleiben alle bestehenden Einstellungen erhalten.
+ */
+function zeilenId(track: Track): string {
+  return track === "promo" ? "default" : track;
+}
+
+/** Voreinstellung je Sparte: die deutsche Fassung startet mit deutschem Text. */
+function voreinstellung(track: Track): DailySettings {
+  return istDeutsch(track)
+    ? { ...DEFAULTS, hookTexts: [REFERENCE_HOOK_TEXT_DE], enabled: false }
+    : DEFAULTS;
+}
 
 /** Eine JSON-Liste aus der Datenbank zu sauberen, nicht-leeren Zeichenketten. */
 function textListe(rohes: unknown): string[] {
@@ -72,9 +97,9 @@ export function waehleRotierend(liste: string[], index: number): { wert: string;
 }
 
 /** Liest die Vorgaben; fehlt die Zeile noch, gelten die Voreinstellungen. */
-export async function getDailySettings(): Promise<DailySettings> {
-  const row = await prisma.dailyConfig.findUnique({ where: { id: "default" } });
-  if (!row) return DEFAULTS;
+export async function getDailySettings(track: Track = "promo"): Promise<DailySettings> {
+  const row = await prisma.dailyConfig.findUnique({ where: { id: zeilenId(track) } });
+  if (!row) return voreinstellung(track);
 
   return {
     hookMode: quelle(row.hookMode, "ki"),
@@ -92,8 +117,11 @@ export async function getDailySettings(): Promise<DailySettings> {
   };
 }
 
-export async function saveDailySettings(patch: Partial<DailySettings>): Promise<DailySettings> {
-  const current = await getDailySettings();
+export async function saveDailySettings(
+  patch: Partial<DailySettings>,
+  track: Track = "promo",
+): Promise<DailySettings> {
+  const current = await getDailySettings(track);
   const next: DailySettings = {
     hookMode: quelle(patch.hookMode, current.hookMode),
     hookTexts: patch.hookTexts ? textListe(patch.hookTexts) : current.hookTexts,
@@ -128,8 +156,8 @@ export async function saveDailySettings(patch: Partial<DailySettings>): Promise<
   };
 
   await prisma.dailyConfig.upsert({
-    where: { id: "default" },
-    create: { id: "default", ...daten },
+    where: { id: zeilenId(track) },
+    create: { id: zeilenId(track), ...daten },
     update: daten,
   });
 
@@ -140,6 +168,10 @@ export async function saveDailySettings(patch: Partial<DailySettings>): Promise<
  * Schreibt nur die beiden Rotationszeiger fort - vom Tageslauf nach der Auswahl
  * aufgerufen, ohne die übrigen Einstellungen anzufassen.
  */
-export async function merkeRotation(hookIndex: number, captionIndex: number): Promise<void> {
-  await saveDailySettings({ hookIndex, captionIndex });
+export async function merkeRotation(
+  hookIndex: number,
+  captionIndex: number,
+  track: Track = "promo",
+): Promise<void> {
+  await saveDailySettings({ hookIndex, captionIndex }, track);
 }

@@ -1,4 +1,4 @@
-import type { Track } from "./trackClient";
+import { basisSparte, type Track } from "./trackClient";
 import { logActivity } from "./activity";
 
 /**
@@ -72,7 +72,7 @@ export async function meldeInteraktionsReel(
   mediaId: string,
   videoId: string,
 ): Promise<void> {
-  if (track !== "interaktion") return;
+  if (basisSparte(track) !== "interaktion") return;
   if (process.env.COUPON_INTERAKTION_AKTIV !== "1") return;
 
   const url = process.env.COUPON_AUTOMATION_URL?.trim().replace(/\/+$/, "");
@@ -116,7 +116,7 @@ export async function meldeAlsPromoReel(
   mediaId: string,
   videoId: string,
 ): Promise<void> {
-  if (track !== "promo") return;
+  if (basisSparte(track) !== "promo") return;
 
   const url = process.env.COUPON_AUTOMATION_URL?.trim().replace(/\/+$/, "");
   const secret = process.env.COUPON_AUTOMATION_SECRET?.trim();

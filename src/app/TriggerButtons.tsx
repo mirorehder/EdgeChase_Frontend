@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import type { Track } from "@/lib/trackClient";
+import { basisSparte, istDeutsch, type Track } from "@/lib/trackClient";
 import { PostWahl } from "./PostWahl";
 
 /**
@@ -23,7 +23,9 @@ export function TriggerButtons({ track }: { track: Track }) {
     setMessage(null);
     try {
       const url =
-        kind === "trigger" ? `/api/trigger${posten ? "?posten=1" : ""}` : `/api/clips/sync?track=${track}`;
+        kind === "trigger"
+          ? `/api/trigger?track=${track}${posten ? "&posten=1" : ""}`
+          : `/api/clips/sync?track=${track}`;
       const res = await fetch(url, { method: "POST" });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error ?? "Unbekannter Fehler");
@@ -56,14 +58,20 @@ export function TriggerButtons({ track }: { track: Track }) {
   return (
     <div>
       <div className="actions">
-        {track === "promo" && (
+        {basisSparte(track) === "promo" && (
           <>
             <button onClick={() => run("trigger")} disabled={busy !== null}>
-              {busy === "trigger" ? "Video wird erzeugt…" : "Jetzt Promo-Video erzeugen"}
+              {busy === "trigger"
+                ? "Video wird erzeugt…"
+                : istDeutsch(track)
+                  ? "Jetzt Promo-Video erzeugen (Deutsch)"
+                  : "Jetzt Promo-Video erzeugen"}
             </button>
             <PostWahl wert={posten} setzen={setPosten} disabled={busy !== null} />
           </>
         )}
+        {/* Die deutschen Fassungen teilen die Clips ihrer Grundsparte - dort abgleichen. */}
+        {!istDeutsch(track) && (
         <button className="secondary" onClick={() => run("sync")} disabled={busy !== null}>
           {busy === "sync"
             ? "Wird abgeglichen…"
@@ -71,6 +79,7 @@ export function TriggerButtons({ track }: { track: Track }) {
               ? "Parkour-Clips abgleichen"
               : "Clip-Bibliothek abgleichen"}
         </button>
+        )}
       </div>
       {message && (
         <p className={`action-message ${message.error ? "error" : ""}`}>{message.text}</p>

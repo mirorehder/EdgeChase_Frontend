@@ -67,8 +67,11 @@ function TextListe({
 }
 
 export function DailySettings({
+  track = "promo",
   postEinstellungen,
 }: {
+  /** Die Sparte (promo oder promo_de) - jede hat ihre eigenen Vorgaben. */
+  track?: string;
   /** Die Posting-Einstellungen der Sparte - ein Teil dieses Abschnitts. */
   postEinstellungen?: ReactNode;
 }) {
@@ -78,18 +81,18 @@ export function DailySettings({
   const [note, setNote] = useState<string | null>(null);
 
   useEffect(() => {
-    fetch("/api/daily-config", { cache: "no-store" })
+    fetch(`/api/daily-config?track=${track}`, { cache: "no-store" })
       .then((r) => r.json())
       .then(setSettings)
       .catch(() => {});
-  }, []);
+  }, [track]);
 
   async function save() {
     if (!settings) return;
     setBusy(true);
     setNote(null);
     try {
-      const res = await fetch("/api/daily-config", {
+      const res = await fetch(`/api/daily-config?track=${track}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(settings),

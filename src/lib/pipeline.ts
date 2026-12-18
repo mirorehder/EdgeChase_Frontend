@@ -24,9 +24,15 @@ import {
 } from "./gemini";
 import { renderPromoVideo } from "./render";
 
+/** Grundsparte zu einem Wert aus der Datenbank, der auch unbekannt sein darf. */
+function basisSparteVon(track: string): string {
+  return isTrack(track) ? basisSparte(track) : track;
+}
+
 /** Die EdgeChase-Sparten setzen den Text klein und dezent; Doc Meiro bleibt wie bisher. */
 export function textGroesseFuer(track: string | null | undefined): "normal" | "klein" {
-  return track === "promo" || track === "sports" || track === "clothing" || track === "interaktion"
+  const basis = track ? basisSparteVon(track) : track;
+  return basis === "promo" || basis === "sports" || basis === "clothing" || basis === "interaktion"
     ? "klein"
     : "normal";
 }
@@ -53,6 +59,9 @@ import {
   erlaubteTrackKeys,
   clipSparte,
   TRACK_LISTE,
+  basisSparte,
+  isTrack,
+  istDeutsch,
 } from "./trackClient";
 import {
   EROEFFNUNG_SPERRE_VIDEOS,
@@ -635,10 +644,12 @@ export async function composeVideo(
   // kann die Auswahl sie gar nicht erfüllen.
   const poolSize = Math.max(CANDIDATE_POOL_SIZE, wantedCount * 3);
 
-  const verwendbar = await usableFolderIds(track);
+  // Die Clip-Bibliothek: bei einer Sprachvariante die der Grundsparte.
+  const quelle = clipSparte(track);
+  const verwendbar = await usableFolderIds(quelle);
   const candidates = await prisma.clip.findMany({
     where: {
-      track,
+      track: quelle,
       disabled: false,
       ...(verwendbar ? { rootFolderId: { in: verwendbar } } : {}),
       apparelScore: { gte: APPAREL_SCORE_THRESHOLD },
@@ -674,7 +685,7 @@ export async function composeVideo(
   const namedClips = options.clipNames?.length
     ? await prisma.clip.findMany({
         where: {
-          track,
+          track: quelle,
           analysisVersion: CURRENT_ANALYSIS_VERSION,
           OR: options.clipNames.map((name) => ({ name: { contains: name } })),
         },
@@ -2655,11 +2666,13 @@ const DAILY_ANALYZE_LIMIT = 2;
 export async function planDailyJob(
   /** Handversuch (Knopf): ausdrückliche Wahl, ob gepostet wird. Ohne Angabe gilt der Schalter der Sparte. */
   posten?: boolean,
+  /** "promo" oder die deutsche Fassung "promo_de" - jede mit eigenen Vorgaben und eigenem Zeitplan. */
+  track: Track = "promo",
 ): Promise<string | null> {
-  const settings = await getDailySettings();
+  const settings = await getDailySettings(track);
 
   if (!settings.enabled) {
-    await logActivity("Tageslauf übersprungen - im Dashboard abgeschaltet.");
+    await logActivity("Tageslauf übersprungen - im Dashboard abgeschaltet.", { track });
     return null;
   }
 
@@ -2691,18 +2704,24 @@ export async function planDailyJob(
       `Caption ${settings.captionMode === "eigene" ? "eigene (rotierend)" : "per KI"}` +
       (settings.themeHint ? `, Thema "${settings.themeHint}"` : "") +
       ".",
+    { track },
   );
-  await syncClipLibrary();
-  await analyzeUnanalyzedClips(DAILY_ANALYZE_LIMIT);
+  // Die Clips gehoeren der Grundsparte: die deutsche Fassung gleicht sie nicht
+  // noch einmal ab und wertet sie nicht noch einmal aus.
+  if (!istDeutsch(track)) {
+    await syncClipLibrary();
+    await analyzeUnanalyzedClips(DAILY_ANALYZE_LIMIT);
 
-  const offen = await countUnanalyzedClips();
-  if (offen > 0) {
-    await logActivity(
-      `Noch ${offen} Clips ohne Analyse - sie werden an den Folgetagen nachgezogen.`,
-    );
+    const offen = await countUnanalyzedClips();
+    if (offen > 0) {
+      await logActivity(
+        `Noch ${offen} Clips ohne Analyse - sie werden an den Folgetagen nachgezogen.`,
+        { track },
+      );
+    }
   }
 
-  const composed = await composeVideo("promo", {
+  const composed = await composeVideo(track, {
     clipCount: settings.clipCount,
     maxSecondsPerScene: settings.maxSecondsPerScene,
     themeHint: settings.themeHint || undefined,
@@ -2711,6 +2730,7 @@ export async function planDailyJob(
 
   const job = await prisma.promoVideo.create({
     data: {
+      track,
       hookText: composed.hookText,
       scenes: composed.scenes as unknown as object,
       status: "queued",
@@ -2723,15 +2743,15 @@ export async function planDailyJob(
       videoVolume: settings.videoVolume,
       // Der im Dashboard gewählte Ordner für den Tageslauf; null lässt den
       // bisherigen Standard gelten.
-      driveFolderId: await ausgabeOrdnerId("promo", "scheduled"),
-      autoPost: await autoPostFuer("promo", "scheduled", posten),
+      driveFolderId: await ausgabeOrdnerId(track, "scheduled"),
+      autoPost: await autoPostFuer(track, "scheduled", posten),
     },
   });
 
   // Die Rotationszeiger fortschreiben, damit beim nächsten Lauf der jeweils
   // nächste eigene Text/Caption an die Reihe kommt.
   if (neuerHookIndex !== settings.hookIndex || neuerCaptionIndex !== settings.captionIndex) {
-    await merkeRotation(neuerHookIndex, neuerCaptionIndex);
+    await merkeRotation(neuerHookIndex, neuerCaptionIndex, track);
   }
 
   return job.id;
@@ -2743,8 +2763,8 @@ export async function planDailyJob(
  * Das ist der Weg für den Knopf im Dashboard: dort wartet jemand auf das
  * Ergebnis und soll es am Ende derselben Anfrage sehen.
  */
-export async function runDailyJob(posten?: boolean): Promise<string | null> {
-  const jobId = await planDailyJob(posten);
+export async function runDailyJob(posten?: boolean, track: Track = "promo"): Promise<string | null> {
+  const jobId = await planDailyJob(posten, track);
   if (jobId) await processJob(jobId);
   return jobId;
 }

@@ -11,7 +11,7 @@ import {
 } from "@/lib/renderStage";
 import { istBerechtigt } from "@/lib/ingestAuth";
 import { trackFromRequest, trackFromValue } from "@/lib/trackParam";
-import { trackBeschreibung, type Track } from "@/lib/trackClient";
+import { basisSparte, trackBeschreibung, type Track } from "@/lib/trackClient";
 import { logActivity } from "@/lib/activity";
 import { env } from "@/lib/env";
 import { audioIdAus, soundEingabePruefen } from "@/lib/sound";
@@ -64,7 +64,7 @@ export async function POST(request: NextRequest) {
     const track = trackFromValue(body.track);
     // Nur in den Reels-Sparten sinnvoll; im Promo-Generator bleibt Fremdmaterial
     // ganz aussen vor.
-    const takeoverFirst = body.takeoverFirst === true && track !== "promo";
+    const takeoverFirst = body.takeoverFirst === true && basisSparte(track) !== "promo";
 
     // Manuell angelegtes Konzept: kein Video, kein Rendern, kein Gemini - nur
     // der eingegebene Hook-Text und eine kurze Beschreibung. Steht bewusst vor
@@ -116,7 +116,7 @@ export async function POST(request: NextRequest) {
     // Referenzvideo - sonst wird es wie bisher sofort verworfen. Der Promo-
     // Generator bleibt bewusst aussen vor (er baut nicht über composeViralVideo).
     // Bei bestätigter Übernahme (takeoverFirst) ist das ohnehin erzwungen.
-    const brauchtReferenz = track !== "promo" && analysis.textPhases.some((p) => p.useReference);
+    const brauchtReferenz = basisSparte(track) !== "promo" && analysis.textPhases.some((p) => p.useReference);
 
     // Beim Upload mitgegebener Sound: die audio_id aus dem Link lesen und als
     // "offen" hinterlegen - genau wie der Sound-Knopf am Konzept, nur eben schon

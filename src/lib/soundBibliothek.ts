@@ -1,7 +1,7 @@
 import { prisma } from "./db";
 import { logActivity } from "./activity";
 import { igZugang, pruefeAudioId } from "./instagram";
-import type { Track } from "./trackClient";
+import { basisSparte, type Track } from "./trackClient";
 import {
   bewerteSound,
   waehleBestenSound,
@@ -300,10 +300,11 @@ export function videoBeschreibung(
     3,
     Math.round(szenen.reduce((a, s) => a + (Number(s.seconds) || 0), 0) * 10) / 10,
   );
+  const basis = basisSparte(track);
   const art =
-    track === "interaktion"
+    basis === "interaktion"
       ? "Streetwear-Reel mit Aufruf zum Mitmachen (folgen, markieren, Video schicken)"
-      : track === "promo" || track === "clothing"
+      : basis === "promo" || basis === "clothing"
       ? "Streetwear-Werbevideo"
       : track === "coaching"
         ? "Parkour-Coaching-Reel"

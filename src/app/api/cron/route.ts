@@ -91,6 +91,19 @@ export async function GET(request: NextRequest) {
     }
   }
 
+  // Die deutsche Fassung des Promo-Videos: eigene Vorgaben, eigener Schalter
+  // (standardmaessig aus). Scheitert sie, laufen die anderen weiter.
+  if (erlaubt.has("promo_de")) {
+    try {
+      await planDailyJob(undefined, "promo_de");
+    } catch (err) {
+      await logActivity(
+        `Tageslauf (Deutsch) fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`,
+        { level: "error", track: "promo_de" },
+      );
+    }
+  }
+
   // Sofort anstossen, nicht erst am Ende: die Planung der Reels-Sparten ruft
   // für jedes Konzept Gemini auf und kann selbst Minuten dauern.
   const zuerst = await starteWartende(baseUrl).catch(() => null);

@@ -12,6 +12,7 @@ import { logActivity } from "@/lib/activity";
 import { ZEITPLAN_SPARTEN } from "@/lib/viralSchedule";
 import { clipSparte, erlaubteTrackKeys, type Track } from "@/lib/trackClient";
 import { holeRueckstandNach } from "@/lib/postAuto";
+import { getDailySettings } from "@/lib/dailyConfig";
 import { bibliotheksStand } from "@/lib/soundBibliothek";
 import { fuelleSoundBibliothek } from "@/lib/soundRefresh";
 
@@ -79,6 +80,24 @@ export async function GET(request: NextRequest) {
       await logActivity(
         `Nachhol-Lauf: Tageslauf fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`,
         { level: "error" },
+      );
+    }
+  }
+
+  // Die deutsche Promo-Fassung nur, wenn sie eingeschaltet ist - sonst
+  // meldete jeder stuendliche Lauf "uebersprungen".
+  if (
+    erlaubt.has("promo_de") &&
+    (await getDailySettings("promo_de").then((s) => s.enabled).catch(() => false)) &&
+    !(await heuteGeplant("promo_de").catch(() => true))
+  ) {
+    try {
+      const jobId = await planDailyJob(undefined, "promo_de");
+      if (jobId) getan.push("Promo-Video (Deutsch) nachgeplant");
+    } catch (err) {
+      await logActivity(
+        `Nachhol-Lauf: Tageslauf (Deutsch) fehlgeschlagen: ${err instanceof Error ? err.message : String(err)}`,
+        { level: "error", track: "promo_de" },
       );
     }
   }
