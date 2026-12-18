@@ -15,7 +15,12 @@ const ANALYSIS_FPS = 9;
 const MAX_EXCERPT_MS = 4000;
 
 // Wartezeit, bis ein hochgeladenes Video serverseitig verarbeitet ist.
-const FILE_PROCESSING_TIMEOUT_MS = 3 * 60 * 1000;
+//
+// Frueher 3 Minuten. Haengt eine Datei bei Gemini in PROCESSING, blockierte
+// jeder Versuch den Nachhol-Lauf drei Minuten lang - stuendlich, tagelang - und
+// fuer das Rendern der wartenden Videos blieb keine Zeit mehr. Was nach 100
+// Sekunden nicht verarbeitet ist, wird es in der Regel auch nicht mehr.
+const FILE_PROCESSING_TIMEOUT_MS = 100 * 1000;
 const FILE_POLL_INTERVAL_MS = 2000;
 
 /**
