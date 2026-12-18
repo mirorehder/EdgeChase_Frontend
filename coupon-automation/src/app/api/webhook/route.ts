@@ -6,7 +6,6 @@ import {
   nachrichtenAusPayload,
   signaturStimmt,
 } from "@/lib/instagram/graph";
-import { verarbeiteBackflipDm } from "@/lib/instagram/backflip";
 import { verarbeiteInteraktionAntwort, verarbeiteInteraktionDm } from "@/lib/instagram/interaktion";
 import { nimmKommentareAuf } from "@/lib/instagram/verarbeitung";
 import { verarbeiteEingehendeNachricht } from "@/lib/instagram/wiedersendung";
@@ -131,17 +130,7 @@ export async function POST(request: NextRequest) {
   // losgelassene Verarbeitung würde mittendrin abgebrochen. Fehler werden
   // geschluckt, damit Meta nicht erneut zustellt - die Doppelsperre in
   // verarbeiteInteraktionDm fängt Wiederholungen ab.
-  //
-  // Die Backflip-Warteliste kommt zuerst: hat die Person "Backflip" unter dem
-  // Video kommentiert, bekommt sie den Link, und die Interaktions-Kampagne
-  // läuft für dieses Video nicht zusätzlich.
   for (const reel of geteilteReels) {
-    const warBackflip = await verarbeiteBackflipDm(reel).catch((err) => {
-      console.error("Fehler beim Verarbeiten der Backflip-Warteliste", err);
-      return false;
-    });
-    if (warBackflip) continue;
-
     await verarbeiteInteraktionDm(reel).catch((err) => {
       console.error("Fehler beim Verarbeiten eines geteilten Reels", err);
     });

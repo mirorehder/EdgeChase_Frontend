@@ -3,7 +3,7 @@ import { env } from "../env";
 import { sendePush } from "../push";
 import { erstelleGutschein } from "../wix/coupons";
 import { formuliereAntwort, formuliereOptin } from "./antwort";
-import { BACKFLIP_HINWEIS, istBackflipKommentar } from "./backflip";
+import { istBackflipKommentar, verarbeiteBackflipKommentar } from "./backflip";
 import { antworteAufKommentar, ladeMedia, sendePrivateAntwort, type WebhookKommentar } from "./graph";
 import { leseNameAusHandle, leseNameAusText, spracheAusCaption, spracheDesReels } from "./namen";
 import { istEchterName } from "./namenspruefung";
@@ -237,9 +237,9 @@ async function fuehreAus(zeile: {
   }
 
   // "Backflip" gehört zur Warteliste (backflip.ts), nicht zum Namens-Automaten:
-  // daraus würde sonst ein Gutschein "BACKFLIP".
+  // die Person bekommt den Link, und aus dem Wort wird kein Gutschein "BACKFLIP".
   if (istBackflipKommentar(zeile.text)) {
-    return { status: "uebersprungen", hinweis: BACKFLIP_HINWEIS };
+    return verarbeiteBackflipKommentar(zeile);
   }
 
   const media = await medienInfo(zeile.mediaId);

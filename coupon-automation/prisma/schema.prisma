@@ -291,22 +291,22 @@ model BackflipConfig {
   updatedAt DateTime @updatedAt
 }
 
-/// Jede Person, die "Backflip" kommentiert und das Video per DM geschickt hat.
+/// Jede Person, die "Backflip" kommentiert hat und den Link zur Warteliste
+/// bekommen sollte.
 ///
-/// Doppelsperre wie bei der Interaktions-Kampagne: messageId (Meta stellt
-/// Webhooks ggf. mehrfach zu) und (igScopedId, mediaId) - pro Person und Video
-/// geht der Link genau einmal raus.
+/// Pro Person und Video gibt es genau eine Zeile; der Link geht pro Person nur
+/// einmal raus (das prüft der Code über den Status, siehe backflip.ts).
 model BackflipTeilnahme {
   id String @id @default(cuid())
 
   /// Instagram-scoped ID (IGSID) der Person.
   igScopedId String
 
-  /// Das Video, das die Person geschickt hat.
+  /// Das Video, unter dem die Person "Backflip" kommentiert hat.
   mediaId String
 
-  /// Nachrichten-ID der geteilten DM (Sperre gegen Meta-Doppelzustellung).
-  messageId String @unique
+  /// Der Kommentar, auf den die private Antwort mit dem Link ging.
+  kommentarId String @unique
 
   /// Erkannter Vorname.
   name String?

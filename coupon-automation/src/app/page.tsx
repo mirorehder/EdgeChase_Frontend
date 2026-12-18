@@ -546,8 +546,7 @@ export default async function StartSeite() {
 
       <h2 className="abschnitt-titel">Backflip-Warteliste</h2>
       <p className="subtitle">
-        Wer „Backflip“ unter ein Video kommentiert und uns das Video per DM schickt, bekommt den
-        Link zur Warteliste:{" "}
+        Wer „Backflip“ unter ein Video kommentiert, bekommt den Link zur Warteliste per DM:{" "}
         <a href={BACKFLIP_LINK} target="_blank" rel="noreferrer">
           {BACKFLIP_LINK}
         </a>

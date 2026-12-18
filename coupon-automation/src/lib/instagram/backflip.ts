@@ -1,21 +1,24 @@
 import { prisma } from "../db";
 import { sendePush } from "../push";
-import { type EingehendeInteraktionNachricht, ladeNutzerProfil, sendeDirektNachricht } from "./graph";
+import { ladeNutzerProfil, sendePrivateAntwort } from "./graph";
 import { leseNameAusHandle, leseNameAusText } from "./namen";
+import { istEchterName } from "./namenspruefung";
 
 /**
  * Backflip-Warteliste.
  *
- * Wer "Backflip" unter ein Video kommentiert hat und uns genau dieses Video per
- * DM schickt, bekommt den Link zur Warteliste - kurz, auf Deutsch, mit Vornamen.
- * Der Ablauf prüft selbst, dass wirklich "Backflip" kommentiert wurde.
+ * Wer "Backflip" unter ein Video kommentiert, bekommt den Link zur Warteliste
+ * als private Antwort auf den Kommentar - kurz, auf Deutsch, mit Vornamen. Mehr
+ * muss die Person nicht tun.
+ *
+ * Läuft in der normalen Kommentar-Verarbeitung (verarbeitung.ts), also mit
+ * denselben Garantien wie der Namens-Automat: der Kommentar wird zuerst
+ * festgehalten und dann abgearbeitet, ein verlorener Anstoss heilt sich beim
+ * nächsten Lauf.
  */
 
 /** Die Warteliste (Tally-Formular). */
 export const BACKFLIP_LINK = "https://tally.so/r/2jKkqA";
-
-/** Hinweis an Kommentaren, die der Namens-Automat deshalb nicht anfasst. */
-export const BACKFLIP_HINWEIS = "Backflip-Kommentar: läuft über die Warteliste.";
 
 /**
  * Steht "Backflip" im Kommentar? Groß- und Kleinschreibung egal; auch
@@ -37,101 +40,109 @@ export async function istBackflipEingeschaltet(): Promise<boolean> {
   return cfg?.enabled ?? true;
 }
 
-/** Der erste Kommentar der Person unter diesem Video, in dem "Backflip" steht. */
-async function findeBackflipKommentar(mediaId: string, igScopedId: string): Promise<string | null> {
-  const kommentare = await prisma.instagramComment.findMany({
-    where: { mediaId, authorId: igScopedId },
-    orderBy: { createdAt: "asc" },
-    select: { text: true },
-  });
-  return kommentare.find((k) => istBackflipKommentar(k.text))?.text ?? null;
+/** Was die Kommentar-Verarbeitung vom Backflip-Ablauf zurückbekommt. */
+export type BackflipAbschluss = {
+  status: "verarbeitet" | "uebersprungen";
+  hinweis?: string;
+  name?: string;
+  dmGesendet?: boolean;
+};
+
+/**
+ * Der Vorname für die Anrede: aus dem Profil, sonst aus dem Handle - und der
+ * Handle nur, wenn die Ki-Prüfung ihn als Vornamen gelten lässt ("miro.b" ja,
+ * "xx_gains_99" nein). Im Zweifel kein Name: "Hey!" ist besser als ein falscher.
+ */
+async function ermittleName(
+  authorId: string,
+  authorUsername: string | null,
+): Promise<string | null> {
+  let handle = authorUsername ?? undefined;
+  try {
+    const profil = await ladeNutzerProfil(authorId);
+    const ausProfil = profil.name ? leseNameAusText(profil.name) : null;
+    if (ausProfil) return ausProfil;
+    handle = profil.username ?? handle;
+  } catch {
+    // Profil von Kommentierenden ist nicht immer abrufbar - der Handle bleibt.
+  }
+
+  const ausHandle = leseNameAusHandle(handle);
+  if (ausHandle && (await istEchterName(ausHandle)) === true) return ausHandle;
+  return null;
 }
 
 /**
- * Verarbeitet ein geteiltes Video für die Backflip-Warteliste.
+ * Verarbeitet einen Kommentar mit "Backflip": schickt der Person den Link zur
+ * Warteliste. Aufgerufen von der Kommentar-Verarbeitung, die schon geprüft hat,
+ * dass der Kommentar nicht vom eigenen Konto stammt und keine Thread-Antwort ist.
  *
- * Gibt true zurück, wenn der Backflip-Ablauf das Video übernommen hat (Link
- * verschickt, schon verschickt oder Versand fehlgeschlagen) - dann läuft die
- * Interaktions-Kampagne für dieses Video nicht zusätzlich. Gibt false zurück,
- * wenn nichts zutrifft (ausgeschaltet oder kein Backflip-Kommentar).
+ * Die Person bekommt den Link genau einmal, egal unter wie vielen Videos sie
+ * "Backflip" schreibt. Nur nach einem fehlgeschlagenen Versand wird beim
+ * nächsten Backflip-Kommentar erneut versucht.
  */
-export async function verarbeiteBackflipDm(
-  nachricht: EingehendeInteraktionNachricht,
-): Promise<boolean> {
-  if (!(await istBackflipEingeschaltet())) return false;
+export async function verarbeiteBackflipKommentar(zeile: {
+  id: string;
+  mediaId: string;
+  text: string;
+  authorId: string | null;
+  authorUsername: string | null;
+}): Promise<BackflipAbschluss> {
+  if (!(await istBackflipEingeschaltet())) {
+    return { status: "uebersprungen", hinweis: "Backflip-Warteliste ist ausgeschaltet." };
+  }
+  if (!zeile.authorId) {
+    return { status: "uebersprungen", hinweis: "Backflip: Absender nicht erkennbar." };
+  }
 
-  const mediaId = nachricht.reelMediaId;
-  const kommentar = await findeBackflipKommentar(mediaId, nachricht.senderId);
-  if (!kommentar) return false;
-
-  // Doppelsperre: dieselbe Nachricht nie zweimal (Meta-Wiederzustellung), und
-  // pro Person und Video genau ein Link. Nur ein fehlgeschlagener Versand darf
-  // beim nächsten Schicken erneut versucht werden.
-  const gleicheNachricht = await prisma.backflipTeilnahme.findUnique({
-    where: { messageId: nachricht.messageId },
+  const bereitsVersorgt = await prisma.backflipTeilnahme.findFirst({
+    where: { igScopedId: zeile.authorId, status: "link_gesendet" },
     select: { id: true },
   });
-  if (gleicheNachricht) {
-    console.log("Backflip übersprungen: Nachricht schon verarbeitet");
-    return true;
+  if (bereitsVersorgt) {
+    return { status: "uebersprungen", hinweis: "Backflip: Person hat den Link schon bekommen." };
   }
-  const bestehend = await prisma.backflipTeilnahme.findUnique({
-    where: { igScopedId_mediaId: { igScopedId: nachricht.senderId, mediaId } },
+
+  const name = await ermittleName(zeile.authorId, zeile.authorUsername);
+
+  // Ein früherer Fehlversuch unter demselben Video wird wiederverwendet, damit
+  // die Person nicht doppelt in der Liste steht.
+  const frueher = await prisma.backflipTeilnahme.findUnique({
+    where: { igScopedId_mediaId: { igScopedId: zeile.authorId, mediaId: zeile.mediaId } },
   });
-  if (bestehend && bestehend.status !== "fehler") {
-    console.log("Backflip übersprungen: Person hat den Link für dieses Video schon", { mediaId });
-    return true;
-  }
+  const daten = {
+    kommentarId: zeile.id,
+    name,
+    kommentar: zeile.text.slice(0, 300),
+    status: "neu",
+    hinweis: null,
+  };
+  const teilnahme = frueher
+    ? await prisma.backflipTeilnahme.update({ where: { id: frueher.id }, data: daten })
+    : await prisma.backflipTeilnahme.create({
+        data: { igScopedId: zeile.authorId, mediaId: zeile.mediaId, ...daten },
+      });
 
-  let name: string | null = null;
   try {
-    const profil = await ladeNutzerProfil(nachricht.senderId);
-    name =
-      (profil.name ? leseNameAusText(profil.name) : null) ?? leseNameAusHandle(profil.username);
-  } catch {
-    // Profil nicht abrufbar - die DM geht dann ohne Namen raus.
-  }
-
-  let teilnahmeId: string;
-  try {
-    const teilnahme = bestehend
-      ? await prisma.backflipTeilnahme.update({
-          where: { id: bestehend.id },
-          data: { messageId: nachricht.messageId, name, kommentar, status: "neu", hinweis: null },
-        })
-      : await prisma.backflipTeilnahme.create({
-          data: {
-            igScopedId: nachricht.senderId,
-            mediaId,
-            messageId: nachricht.messageId,
-            name,
-            kommentar,
-          },
-        });
-    teilnahmeId = teilnahme.id;
+    await sendePrivateAntwort(zeile.id, formuliereBackflipDm(name));
   } catch (fehler) {
-    // Ein gleichzeitiger zweiter Aufruf war schneller: er verschickt den Link.
-    console.log("Backflip übersprungen: Eintrag existiert schon", { fehler });
-    return true;
+    const text = fehler instanceof Error ? fehler.message : String(fehler);
+    await prisma.backflipTeilnahme.update({
+      where: { id: teilnahme.id },
+      data: { status: "fehler", hinweis: `DM fehlgeschlagen: ${text}`.slice(0, 500) },
+    });
+    return {
+      status: "verarbeitet",
+      name: name ?? undefined,
+      dmGesendet: false,
+      hinweis: `Backflip: DM fehlgeschlagen: ${text}`.slice(0, 500),
+    };
   }
 
-  console.log("Backflip: Link wird gesendet", { mediaId });
-  try {
-    await sendeDirektNachricht(nachricht.senderId, formuliereBackflipDm(name));
-    await prisma.backflipTeilnahme.update({
-      where: { id: teilnahmeId },
-      data: { status: "link_gesendet", linkGesendetAm: new Date() },
-    });
-  } catch (fehler) {
-    await prisma.backflipTeilnahme.update({
-      where: { id: teilnahmeId },
-      data: {
-        status: "fehler",
-        hinweis: `DM fehlgeschlagen: ${fehler instanceof Error ? fehler.message : String(fehler)}`.slice(0, 500),
-      },
-    });
-    return true;
-  }
+  await prisma.backflipTeilnahme.update({
+    where: { id: teilnahme.id },
+    data: { status: "link_gesendet", linkGesendetAm: new Date() },
+  });
 
   await sendePush({
     titel: "Backflip-Warteliste",
@@ -139,5 +150,5 @@ export async function verarbeiteBackflipDm(
     url: "/",
   }).catch(() => {});
 
-  return true;
+  return { status: "verarbeitet", name: name ?? undefined, dmGesendet: true };
 }
