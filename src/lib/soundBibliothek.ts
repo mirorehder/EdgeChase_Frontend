@@ -279,8 +279,20 @@ export async function zuletztVerwendeteSounds(track: Track): Promise<string[]> {
     take: 60,
     select: { postSoundAudioId: true, postedAt: true },
   });
+  // Auch Sounds von Videos, die GERADE gepostet werden: ihr Sound steht schon
+  // fest, gepostet ist das Video aber noch nicht. Ohne sie nahmen zwei Videos,
+  // die zugleich rausgehen, denselben Sound (17.12.: beide "Stayin alive").
+  const imGang = await prisma.promoVideo.findMany({
+    where: {
+      track,
+      postedAt: null,
+      postSoundAudioId: { not: null },
+      postClaimedAt: { gt: new Date(Date.now() - 30 * 60 * 1000) },
+    },
+    select: { postSoundAudioId: true },
+  });
   const grenze = Date.now() - tage(WARTE_TAGE);
-  const ids: string[] = [];
+  const ids: string[] = imGang.map((v) => v.postSoundAudioId!);
   letzte.forEach((v, i) => {
     const id = v.postSoundAudioId!;
     const imFenster = i < WARTE_POSTS || (v.postedAt != null && v.postedAt.getTime() >= grenze);
@@ -338,7 +350,18 @@ export async function waehleAusBibliothek(
 
   const verwendet = await zuletztVerwendeteSounds(track);
   const geschmack = await ladeGeschmack();
-  let rang = rangliste(zeilen.map(alsKandidat), video.sekunden * 1000, verwendet, opt.zufall);
+  // Titel der gesperrten Sounds, damit auch andere Fassungen desselben Liedes
+  // gesperrt sind - auch wenn der gesperrte Sound selbst nicht mehr aktiv ist.
+  const verwendetZeilen = verwendet.length
+    ? await prisma.soundBibliothek.findMany({ where: { audioId: { in: verwendet } } })
+    : [];
+  let rang = rangliste(
+    zeilen.map(alsKandidat),
+    video.sekunden * 1000,
+    verwendet,
+    opt.zufall,
+    verwendetZeilen.map(alsKandidat),
+  );
   const zugang = igZugang(track);
 
   for (let versuch = 0; versuch < 5 && rang.length > 0; versuch++) {

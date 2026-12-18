@@ -1,3 +1,5 @@
+import { ziehe } from "./clipRotation";
+
 /**
  * Die Regeln der Sound-Wahl - reine Funktionen ohne Datenbank und ohne Netz,
  * damit sich jede Regel einzeln prüfen lässt.
@@ -31,7 +33,7 @@ export interface SoundKandidat {
 export const MAX_SOUND_MS = 75_000;
 
 /** Mindesthaerte: darunter ist ein Sound zu weich fuer die Reels dieser Generatoren. */
-export const MIN_DRUCK = 0.6;
+export const MIN_DRUCK = 0.5;
 export const MIN_START = 0.5;
 
 /** Wie viele der letzten Posts einer Sparte ihren Sound nicht wiederholen dürfen. */
@@ -136,6 +138,56 @@ export function passtZumLied(
   return woerter.some((w) => feld.includes(w));
 }
 
+// ---------------------------------------------------------------------------
+// Dasselbe Lied in anderer Fassung
+//
+// Die Sperrfrist galt je Sound-ID. Von einem Lied gibt es aber mehrere Fassungen
+// ("Raging Wolf", "Raging Wolf (Slowed)", "Raging Wolf-Instrumental"), und jede
+// ist eine eigene ID - so kam dasselbe Lied nach wenigen Tagen unter anderem
+// Namen zurueck. Hier wird erkannt, was dasselbe Lied ist.
+// ---------------------------------------------------------------------------
+
+/** Zusaetze, die nur eine Fassung kennzeichnen und nicht das Lied selbst. */
+const FASSUNG_WOERTER = new Set([
+  "slowed", "instrumental", "sped", "up", "remix", "mix", "edit", "version", "reverb",
+  "reverbed", "extended", "radio", "official", "audio", "lyrics", "clean", "explicit",
+  "remastered", "bass", "boosted", "nightcore", "prod", "feat", "ft", "x",
+]);
+
+/** Die Woerter, die das Lied ausmachen: ohne Klammern, ohne Fassungs-Zusaetze. */
+export function liedWoerter(titel: string): string[] {
+  const ohneKlammern = titel.replace(/[(\[][^)\]]*[)\]]/g, " ");
+  return normalisiereTitel(ohneKlammern)
+    .split(" ")
+    .filter((w) => w && !FASSUNG_WOERTER.has(w));
+}
+
+/**
+ * Ob zwei Sounds dasselbe Lied sind - nur eine andere Fassung.
+ *
+ * Gleich ist es, wenn dieselbe virale Vorlage dahintersteht, wenn die
+ * Titelwoerter des einen im anderen vollstaendig enthalten sind ("IGOR'S THEME"
+ * in "Tyler the Creator // IGOR'S THEME"), oder wenn beide mit denselben zwei
+ * Woertern beginnen ("Lala Miyagi - ..." in mehreren Mixen). "Original-Audio"
+ * zaehlt nie als dasselbe Lied: dahinter stecken verschiedene Ersteller.
+ */
+export function gleichesLied(
+  a: Pick<SoundKandidat, "audioId" | "titel" | "viralLied">,
+  b: Pick<SoundKandidat, "audioId" | "titel" | "viralLied">,
+): boolean {
+  if (a.audioId === b.audioId) return true;
+  if (a.viralLied && b.viralLied && a.viralLied === b.viralLied) return true;
+  if (/^original/i.test(a.titel.trim()) || /^original/i.test(b.titel.trim())) return false;
+
+  const wa = liedWoerter(a.titel);
+  const wb = liedWoerter(b.titel);
+  if (wa.length < 2 || wb.length < 2) return false;
+
+  const enthalten = (klein: string[], gross: string[]) => klein.every((w) => gross.includes(w));
+  if (enthalten(wa, wb) || enthalten(wb, wa)) return true;
+  return wa[0] === wb[0] && wa[1] === wb[1];
+}
+
 /**
  * Grundwert eines Kandidaten (0..1) ohne Rücksicht auf das einzelne Video:
  * treibend, stark am Anfang, bekannt, frisch - und dein "gut" zählt extra.
@@ -154,16 +206,29 @@ export function grundWert(k: SoundKandidat, zufall: number): number {
 }
 
 /**
- * Sortiert Kandidaten: erst die, die nicht in der Wartezeit liegen, dann nach
- * Grundwert. Ist die Wartezeit-Menge leer, werden nur die letzten drei
- * gesperrt, und zuletzt nur noch der allerletzte - lieber ein früherer Sound
- * als gar keiner.
+ * Ordnet die Kandidaten fuer ein Video - ausgelost, nicht sortiert.
+ *
+ * Vorher stand ganz oben, wer den hoechsten Grundwert hatte (der Zufall zaehlte
+ * 10 %), und das Modell suchte aus den besten sechs. Es waren deshalb Tag fuer
+ * Tag dieselben sechs, ein Pool von 26 Sounds wirkte wie sechs. Jetzt wird
+ * gewichtet gezogen: ein hoher Grundwert (druckvoll, bekannt, frisch, dein
+ * "gut") erhoeht die Chance, garantiert aber nichts. Die Reihenfolge der
+ * Rueckgabe ist die Ziehungsreihenfolge - die ersten sechs sind die Auswahl, der
+ * Rest dient als Ersatz, wenn Instagram einen Sound ablehnt.
+ *
+ * Gesperrt ist, was in der Wartezeit liegt - und jede andere Fassung desselben
+ * Liedes (gleichesLied). Ist danach nichts uebrig, werden nur die letzten drei
+ * gesperrt, zuletzt nur der allerletzte: lieber ein frueherer Sound als keiner.
+ *
+ * verwendetMeta: Titel und Vorlage der gesperrten Sounds, damit andere Fassungen
+ * erkannt werden - auch von Sounds, die selbst nicht mehr aktiv sind.
  */
 export function rangliste(
   kandidaten: SoundKandidat[],
   videoMs: number,
   zuletztVerwendet: string[], // neueste zuerst
   zufall: () => number = Math.random,
+  verwendetMeta: Pick<SoundKandidat, "audioId" | "titel" | "viralLied">[] = [],
 ): SoundKandidat[] {
   const geeignet = kandidaten.filter((k) => istGeeignet(k, videoMs));
   // Unbewertete Sounds nur, wenn es keine bewerteten gibt: ohne Bewertung
@@ -177,19 +242,28 @@ export function rangliste(
   );
   const basis = stark.length > 0 ? stark : bewertet.length > 0 ? bewertet : geeignet;
 
-  const gesperrt = new Set(zuletztVerwendet);
-  let frei = basis.filter((k) => !gesperrt.has(k.audioId));
-  if (frei.length === 0) {
-    const nurLetzte = new Set(zuletztVerwendet.slice(0, 3));
-    frei = basis.filter((k) => !nurLetzte.has(k.audioId));
-  }
+  const meta = new Map<string, Pick<SoundKandidat, "audioId" | "titel" | "viralLied">>();
+  for (const k of kandidaten) meta.set(k.audioId, k);
+  for (const m of verwendetMeta) meta.set(m.audioId, m);
+
+  /** Frei: nicht in dieser Liste und keine andere Fassung eines Liedes daraus. */
+  const freiVon = (ids: string[]) => {
+    const gesperrt = ids.map((id) => meta.get(id)).filter((m): m is NonNullable<typeof m> => !!m);
+    const idSet = new Set(ids);
+    return basis.filter((k) => !idSet.has(k.audioId) && !gesperrt.some((m) => gleichesLied(k, m)));
+  };
+
+  let frei = freiVon(zuletztVerwendet);
+  if (frei.length === 0) frei = freiVon(zuletztVerwendet.slice(0, 3));
   if (frei.length === 0) {
     // Auch das leer: nur den allerletzten Sound auslassen. Ein Wiederholer aus
     // der Bibliothek ist besser als ein schwacher Pool-Sound.
     frei = basis.filter((k) => k.audioId !== zuletztVerwendet[0]);
   }
-  return frei
-    .map((k) => ({ k, w: grundWert(k, zufall()) }))
-    .sort((a, b) => b.w - a.w)
-    .map((e) => e.k);
+
+  return ziehe(
+    frei.map((k) => ({ wert: k, gewicht: Math.max(0.1, grundWert(k, 0.5) - 0.3) })),
+    frei.length,
+    zufall,
+  );
 }

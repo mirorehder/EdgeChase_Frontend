@@ -348,6 +348,15 @@ async function posteKandidat(
   // Der Sound wird nach fester Rangfolge gewaehlt - siehe waehleSoundFuerVideo.
   const sound = await waehleSoundFuerVideo(track, kandidat);
 
+  // Den gewaehlten Bibliotheks-Sound sofort vormerken: ein Video, das zugleich
+  // gepostet wird, sieht ihn dann in der Sperrfrist und nimmt einen anderen.
+  // (Festgeschrieben wird er erst mit dem Post - siehe postSoundAudioId unten.)
+  if (sound.herkunft === "bibliothek" && sound.audioId) {
+    await prisma.promoVideo
+      .update({ where: { id: kandidat.id }, data: { postSoundAudioId: sound.audioId } })
+      .catch(() => {});
+  }
+
   if (sound.grund === "kein Sound verfügbar") {
     await logActivity(
       `Posten übersprungen: "${kandidat.fileTitle || kandidat.hookText}" - kein eigener ` +
