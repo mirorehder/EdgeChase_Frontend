@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { env } from "@/lib/env";
+import {
+  formuliereBackflipDm,
+  istBackflipEingeschaltet,
+  istBackflipKommentar,
+} from "@/lib/instagram/backflip";
 import { ladeNutzerProfil } from "@/lib/instagram/graph";
 import { baueInteraktionsCode } from "@/lib/instagram/interaktion";
 import {
@@ -8,7 +13,7 @@ import {
   formuliereInteraktionFallback,
   formuliereInteraktionFolge,
 } from "@/lib/instagram/interaktion_antwort";
-import { leseNameAusHandle, leseNameAusText } from "@/lib/instagram/namen";
+import { leseNameAusHandle, leseNameAusText, spracheDesReels } from "@/lib/instagram/namen";
 
 /**
  * Testet einzelne Teile der Interaktions-Kampagne, ohne echte DMs zu senden
@@ -52,6 +57,7 @@ export async function GET(request: NextRequest) {
       select: {
         id: true,
         kampagne: true,
+        caption: true,
         sprache: true,
         interaktionRabatt: true,
         interaktionGueltigStunden: true,
@@ -61,6 +67,7 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       gefunden: !!media,
       istInteraktion: media?.kampagne === "interaktion",
+      spracheDerDms: media ? spracheDesReels(media) : null,
       details: media ?? null,
     });
   }
@@ -109,6 +116,7 @@ export async function GET(request: NextRequest) {
       where: { id: mediaId },
       select: {
         kampagne: true,
+        caption: true,
         sprache: true,
         interaktionRabatt: true,
         interaktionGueltigStunden: true,
@@ -121,7 +129,11 @@ export async function GET(request: NextRequest) {
     const cfg = await prisma.interaktionConfig.findUnique({ where: { id: "default" } });
     const rabatt = media.interaktionRabatt ?? cfg?.rabattProzent ?? 25;
     const stunden = media.interaktionGueltigStunden ?? cfg?.gueltigStunden ?? 24;
-    const sprache = "de" as const;
+    // Sprache wie im echten Ablauf aus dem Reel; ?sprache=de|en erzwingt eine
+    // Vorschau der anderen Fassung.
+    const erzwungen = url.searchParams.get("sprache");
+    const sprache: "de" | "en" =
+      erzwungen === "de" || erzwungen === "en" ? erzwungen : spracheDesReels(media);
     const gueltigBis = new Date(Date.now() + stunden * 60 * 60 * 1000);
 
     let name: string | null = null;
@@ -156,8 +168,19 @@ export async function GET(request: NextRequest) {
     });
   }
 
+  if (pruefe === "backflip") {
+    const text = url.searchParams.get("text") ?? "";
+    const name = url.searchParams.get("name");
+    return NextResponse.json({
+      text,
+      trifftBackflip: istBackflipKommentar(text),
+      dm: formuliereBackflipDm(name || null),
+      eingeschaltet: await istBackflipEingeschaltet(),
+    });
+  }
+
   return NextResponse.json({
-    pruefe: ["reel_erkennung", "name", "folge", "dm_vorschau"],
+    pruefe: ["reel_erkennung", "name", "folge", "dm_vorschau", "backflip"],
     beispiel:
       "/api/interaktion-test?pruefe=dm_vorschau&mediaId=REEL_ID&igScopedId=USER_ID&secret=...",
   });

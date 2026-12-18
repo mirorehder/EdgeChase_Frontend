@@ -3,8 +3,9 @@ import { env } from "../env";
 import { sendePush } from "../push";
 import { erstelleGutschein } from "../wix/coupons";
 import { formuliereAntwort, formuliereOptin } from "./antwort";
+import { istBackflipKommentar, verarbeiteBackflipKommentar } from "./backflip";
 import { antworteAufKommentar, ladeMedia, sendePrivateAntwort, type WebhookKommentar } from "./graph";
-import { leseNameAusHandle, leseNameAusText, spracheAusCaption } from "./namen";
+import { leseNameAusHandle, leseNameAusText, spracheAusCaption, spracheDesReels } from "./namen";
 import { istEchterName } from "./namenspruefung";
 
 /**
@@ -235,6 +236,12 @@ async function fuehreAus(zeile: {
     return { status: "uebersprungen", hinweis: "Antwort innerhalb eines Threads." };
   }
 
+  // "Backflip" gehört zur Warteliste (backflip.ts), nicht zum Namens-Automaten:
+  // die Person bekommt den Link, und aus dem Wort wird kein Gutschein "BACKFLIP".
+  if (istBackflipKommentar(zeile.text)) {
+    return verarbeiteBackflipKommentar(zeile);
+  }
+
   const media = await medienInfo(zeile.mediaId);
 
   if (!istEffektivAktion(media)) {
@@ -318,11 +325,12 @@ async function fuehreAus(zeile: {
   let dmGesendet = false;
   let dmFehler: string | undefined;
 
+  // Eine Sprache je Reel für alles, was hier rausgeht: öffentliche Antwort und
+  // DM. Sie folgt der Caption, also dem Video (deutscher Hook -> deutsch).
+  const sprache = spracheDesReels(media);
+
   try {
-    await sendePrivateAntwort(
-      zeile.id,
-      formuliereOptin(name, rabatt, media.sprache === "de" ? "de" : "en"),
-    );
+    await sendePrivateAntwort(zeile.id, formuliereOptin(name, rabatt, sprache));
     dmGesendet = true;
   } catch (fehler) {
     dmFehler = fehler instanceof Error ? fehler.message : String(fehler);
@@ -337,7 +345,7 @@ async function fuehreAus(zeile: {
 
   const antwortText = await formuliereAntwort({
     name,
-    sprache: media.sprache === "de" ? "de" : "en",
+    sprache,
     zuletzt: frühere.map((z) => z.antwortText!).filter(Boolean),
     dmGelungen: dmGesendet,
   });

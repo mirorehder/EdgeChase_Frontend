@@ -62,7 +62,7 @@ export function formuliereInteraktionCode(
       `${anrede} 🎉 Hier ist dein persönlicher Code:\n\n` +
       `👉 ${code} 👈\n\n` +
       `Er gibt dir ${prozent}% Rabatt beim Checkout auf www.edgechase.com – ` +
-      `gilt die nächsten ${stunden} ${stunden === 1 ? "Stunde" : "Stunden"}, bis ${tag} ${ablauf} Uhr. Have fun! 🛒`
+      `gilt die nächsten ${stunden} ${stunden === 1 ? "Stunde" : "Stunden"}, bis ${tag} ${ablauf} Uhr. Viel Spass beim Stöbern! 🛒`
     );
   }
   return (
@@ -89,7 +89,7 @@ export function formuliereInteraktionFolge(
   if (sprache === "de") {
     return (
       `${anrede} 👋 Folge uns zuerst kurz auf Instagram – ` +
-      `dann antworte hier einfach mit einem kurzen "Done" und dein ${prozent}%-Code ist sofort unterwegs! 🎁`
+      `dann antworte hier einfach mit einem kurzen "Fertig" und dein ${prozent}%-Code ist sofort unterwegs! 🎁`
     );
   }
   return (
@@ -136,7 +136,7 @@ export function formuliereInteraktionKommentar(
   if (sprache === "de") {
     return (
       `${anrede} 👋 Schreib zuerst einen Kommentar unter unser Reel – ` +
-      `dann antworte hier einfach mit "Done" und dein Code ist sofort unterwegs! 🎁`
+      `dann antworte hier einfach mit "Fertig" und dein Code ist sofort unterwegs! 🎁`
     );
   }
   return (
