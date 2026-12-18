@@ -1,6 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
 import { planDailyJob } from "@/lib/pipeline";
 import { baseUrlFromRequest, starteWartende } from "@/lib/dispatch";
+import { trackFromRequest } from "@/lib/trackParam";
+import { basisSparte } from "@/lib/trackClient";
 
 // Abgleich, Analyse und Zusammenstellung. Gerendert wird in einer eigenen
 // Ausführung, deshalb reicht hier eine kürzere Frist.
@@ -22,7 +24,13 @@ export async function POST(request: NextRequest) {
     // Handversuch: der Nutzer wählt, ob das Video nach dem Render gleich gepostet
     // wird (?posten=1) oder nur erstellt. Ohne Angabe: nur erstellen.
     const posten = new URL(request.url).searchParams.get("posten") === "1";
-    const jobId = await planDailyJob(posten);
+    // Die Sparte: "promo" (Standard, auch fuer alte Kurzbefehle ohne Angabe)
+    // oder die deutsche Fassung "promo_de".
+    const track = trackFromRequest(request);
+    if (basisSparte(track) !== "promo") {
+      return NextResponse.json({ error: "Dieser Knopf gilt nur für die Promo-Sparte." }, { status: 400 });
+    }
+    const jobId = await planDailyJob(posten, track);
     if (!jobId) {
       return NextResponse.json({ jobId: null, hinweis: "Tageslauf ist abgeschaltet." });
     }

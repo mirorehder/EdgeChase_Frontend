@@ -144,6 +144,21 @@ model Clip {
   @@index([rootFolderId])
 }
 
+/// Vollständig gelöschte Clips - nur die Drive-ID und die Sparte.
+///
+/// Gebraucht, weil der Ordnerabgleich jede Datei aus Drive neu aufnimmt, die er
+/// nicht kennt: ohne diese Liste käme ein gelöschter Clip beim nächsten
+/// Abgleich zurück. Es steht nichts weiter darin - kein Name, keine Bewertung,
+/// keine Beschreibung.
+model GeloeschterClip {
+  id          String   @id @default(cuid())
+  driveFileId String
+  track       String
+  createdAt   DateTime @default(now())
+
+  @@unique([driveFileId, track])
+}
+
 /// Laufendes Protokoll dessen, was die Pipeline gerade tut.
 ///
 /// Die Läufe dauern Minuten und laufen serverseitig; ohne diese Einträge
@@ -477,6 +492,12 @@ model Concept {
   /// Wann zuletzt ein Video nach diesem Konzept entstanden ist. Grundlage der
   /// Rotation: das am längsten nicht verwendete Konzept kommt als nächstes.
   lastUsedAt DateTime?
+
+  /// Archiviert: das Konzept bleibt erhalten, wird aber nirgends mehr verwendet -
+  /// weder im Tageslauf (Rotation, feste Auswahl, Serien) noch in der Auswahl
+  /// im Dashboard. Im Dashboard unter "Archivierte Konzepte"; von dort aus
+  /// wieder aktivierbar.
+  archived Boolean @default(false)
 
   // --- Der Sound dieses Konzepts ------------------------------------------
   //

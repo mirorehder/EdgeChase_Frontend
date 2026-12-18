@@ -131,6 +131,12 @@ export async function mirrorClipFromFile(
   return key;
 }
 
+/** Entfernt die Kopie eines Clips aus dem Render-Bucket. Fehlt sie, ist das kein Fehler. */
+export async function deleteClipMirror(bucket: string, driveFileId: string): Promise<void> {
+  const { DeleteObjectCommand: Del } = await import("@aws-sdk/client-s3");
+  await s3Client().send(new Del({ Bucket: bucket, Key: clipCacheKey(driveFileId) }));
+}
+
 /** Ob für diesen Clip bereits eine Kopie im Render-Bucket liegt. */
 export async function isClipMirrored(bucket: string, driveFileId: string): Promise<boolean> {
   return objectExists(bucket, clipCacheKey(driveFileId));

@@ -24,9 +24,15 @@ import {
 } from "./gemini";
 import { renderPromoVideo } from "./render";
 
+/** Grundsparte zu einem Wert aus der Datenbank, der auch unbekannt sein darf. */
+function basisSparteVon(track: string): string {
+  return isTrack(track) ? basisSparte(track) : track;
+}
+
 /** Die EdgeChase-Sparten setzen den Text klein und dezent; Doc Meiro bleibt wie bisher. */
 export function textGroesseFuer(track: string | null | undefined): "normal" | "klein" {
-  return track === "promo" || track === "sports" || track === "clothing" || track === "interaktion"
+  const basis = track ? basisSparteVon(track) : track;
+  return basis === "promo" || basis === "sports" || basis === "clothing" || basis === "interaktion"
     ? "klein"
     : "normal";
 }
@@ -47,7 +53,26 @@ import {
   viralOutputFolderId,
   viralTextStyle,
 } from "./viralSchedule";
-import { bewertungsart, trackBeschreibung, erlaubteTrackKeys, clipSparte } from "./trackClient";
+import {
+  bewertungsart,
+  trackBeschreibung,
+  erlaubteTrackKeys,
+  clipSparte,
+  TRACK_LISTE,
+  basisSparte,
+  isTrack,
+  istDeutsch,
+} from "./trackClient";
+import {
+  EROEFFNUNG_SPERRE_VIDEOS,
+  GUTE_BEWERTUNG,
+  clipGewicht,
+  clipsDerVideos,
+  eroeffnungenDerVideos,
+  ersteSzeneWechseln,
+  ziehe,
+  waehlbareClips,
+} from "./clipRotation";
 import { postenAktiv } from "./postAuto";
 import { trackFromValue } from "./trackParam";
 import { artAusHerkunft, ausgabeOrdnerId } from "./ausgabeOrdner";
@@ -182,7 +207,14 @@ export async function syncClipLibrary(track: Track = "promo"): Promise<SyncResul
   const existing = await prisma.clip.findMany({ where: { track }, select: { driveFileId: true } });
   const existingIds = new Set(existing.map((c) => c.driveFileId));
 
-  const newFiles = driveFiles.filter((f) => !existingIds.has(f.id));
+  // Von Hand vollstaendig geloeschte Clips nicht wieder aufnehmen.
+  const geloescht = await prisma.geloeschterClip.findMany({
+    where: { track },
+    select: { driveFileId: true },
+  });
+  const geloeschtIds = new Set(geloescht.map((g) => g.driveFileId));
+
+  const newFiles = driveFiles.filter((f) => !existingIds.has(f.id) && !geloeschtIds.has(f.id));
 
   for (const file of newFiles) {
     await prisma.clip.create({
@@ -362,7 +394,7 @@ async function analysierbareOrdnerFilter(track: Track) {
  * Analyse im fertigen Video ankommt. Ohne eigene Funktion liesse sie sich nur
  * pruefen, indem man wirklich analysiert - also mit Gemini und Minuten.
  */
-export async function naechsteZuAnalysieren(track: Track, limit: number) {
+export async function naechsteZuAnalysieren(track: Track, limit: number, nurNeue = false) {
   return prisma.clip.findMany({
     where: {
       track,
@@ -376,7 +408,11 @@ export async function naechsteZuAnalysieren(track: Track, limit: number) {
       // Clips, an denen die Analyse mehrfach gescheitert ist, blockieren sonst
       // die Warteschlange - die Reihenfolge ist immer dieselbe.
       analysisFailures: { lt: MAX_ANALYSIS_FAILURES },
-      OR: [{ analysisVersion: null }, { analysisVersion: { not: CURRENT_ANALYSIS_VERSION } }],
+      // nurNeue: nur, was noch nie ausgewertet wurde - fuer den taeglichen Lauf,
+      // der veraltete Bewertungen nicht ungefragt neu vermessen soll.
+      ...(nurNeue
+        ? { analysisVersion: null }
+        : { OR: [{ analysisVersion: null }, { analysisVersion: { not: CURRENT_ANALYSIS_VERSION } }] }),
     },
     take: limit,
     // Bei den Reels-Sparten die am SCHWAECHSTEN bewerteten zuerst - das sieht
@@ -401,8 +437,10 @@ export async function naechsteZuAnalysieren(track: Track, limit: number) {
 export async function analyzeUnanalyzedClips(
   limit = ANALYZE_BATCH_LIMIT,
   track: Track = "promo",
+  optionen: { nurNeue?: boolean; zeitMs?: number } = {},
 ): Promise<AnalyzedClipSummary[]> {
-  const pending = await naechsteZuAnalysieren(track, limit);
+  const pending = await naechsteZuAnalysieren(track, limit, optionen.nurNeue ?? false);
+  const zeitbudget = optionen.zeitMs ?? ANALYZE_TIME_BUDGET_MS;
 
   const results: AnalyzedClipSummary[] = [];
   const gestartet = Date.now();
@@ -412,7 +450,7 @@ export async function analyzeUnanalyzedClips(
     // Vor jedem weiteren Clip prüfen, ob die Zeit noch reicht. Wird die
     // Funktion mitten in einem Clip abgeräumt, ist die Arbeit der bereits
     // fertigen verloren - der Aufruf muss von selbst zum Ende kommen.
-    if (index > 0 && Date.now() - gestartet > ANALYZE_TIME_BUDGET_MS) {
+    if (index > 0 && Date.now() - gestartet > zeitbudget) {
       await logActivity(
         `Zeitfenster ausgeschöpft nach ${index} von ${total} Clips - der Rest folgt beim nächsten Abgleich.`,
         { track },
@@ -606,10 +644,12 @@ export async function composeVideo(
   // kann die Auswahl sie gar nicht erfüllen.
   const poolSize = Math.max(CANDIDATE_POOL_SIZE, wantedCount * 3);
 
-  const verwendbar = await usableFolderIds(track);
+  // Die Clip-Bibliothek: bei einer Sprachvariante die der Grundsparte.
+  const quelle = clipSparte(track);
+  const verwendbar = await usableFolderIds(quelle);
   const candidates = await prisma.clip.findMany({
     where: {
-      track,
+      track: quelle,
       disabled: false,
       ...(verwendbar ? { rootFolderId: { in: verwendbar } } : {}),
       apparelScore: { gte: APPAREL_SCORE_THRESHOLD },
@@ -645,7 +685,7 @@ export async function composeVideo(
   const namedClips = options.clipNames?.length
     ? await prisma.clip.findMany({
         where: {
-          track,
+          track: quelle,
           analysisVersion: CURRENT_ANALYSIS_VERSION,
           OR: options.clipNames.map((name) => ({ name: { contains: name } })),
         },
@@ -730,32 +770,6 @@ export async function composeVideo(
 
 /** Unterhalb davon ist kein Trick zu sehen, den ein Edit zeigen könnte. */
 export const STUNT_SCORE_THRESHOLD = 0.25;
-
-/**
- * Wie schwer die von Hand gezogene Reihenfolge wiegt.
- *
- * Die Krassheits-Bewertung läuft von 0 bis 1. Der Bonus verschiebt sie um
- * höchstens ±0,15 - genug, damit ein Liebling einen ähnlich bewerteten Clip
- * überholt, zu wenig, um einen wirklich herausragenden Trick zu verdrängen.
- * Ausdrücklich so gewollt: die Reihenfolge ist ein Hinweis, keine Anweisung.
- */
-const RANG_BONUS = 0.3;
-
-/**
- * Wie schwer es wiegt, dass ein Clip lange nicht dran war.
- *
- * Hier stand vorher nichts, und genau das war der Fehler. Die Rotation war nur
- * das ZWEITE Sortierkriterium der Datenbankabfrage - sie entschied also erst
- * bei exakt gleicher Bewertung, und bei Kommazahlen wie 0.72 gegen 0.68 tritt
- * das nie ein. Aus dem Betrieb: "es kommen immer dieselben fünf Videos".
- *
- * Als Bonus auf der Bewertungsskala verschiebt sie um höchstens ±0,175. Ein
- * lange nicht verwendeter Clip überholt damit einen, der bis zu 0,35 besser
- * bewertet ist - spürbar, aber ein wirklich herausragender Trick gewinnt
- * weiterhin. Bewusst KEINE harte Sperrfrist: die wäre zuverlässiger, würde
- * aber bei einer kleinen Bibliothek ins Leere greifen.
- */
-const ROTATIONS_BONUS = 0.35;
 
 /**
  * Die Gunst je Clip: 1 ganz oben im Ordner, 0 ganz unten, 0,5 unsortiert.
@@ -854,44 +868,56 @@ function bewertungVon(
 }
 
 /**
- * Bewertung, Handreihenfolge und Frische - die Zahl, nach der der
- * Kandidatenkreis entsteht.
+ * Die Clips der letzten Videos dieser Clip-Bibliothek, neueste zuerst - je
+ * Video die Clip-IDs in der Reihenfolge der Szenen (die erste ist also die
+ * Eroeffnung, die man zuerst sieht).
  *
- * Beide Boni sind als Abweichung von der Mitte formuliert (Wert minus 0,5),
- * damit sie einen Clip nicht pauschal anheben, sondern nur gegeneinander
- * verschieben. Ein Clip ohne Angabe bleibt mit 0,5 neutral.
+ * Gelesen wird aus den gespeicherten Szenen der Auftraege, nicht aus
+ * lastUsedAt: nur so laesst sich sagen, WELCHER Clip ein Video eroeffnet hat.
+ * Gescheiterte Auftraege zaehlen nicht - gesehen hat sie niemand. Sparten, die
+ * sich eine Bibliothek teilen (Promo und Interaktion), teilen sich auch den
+ * Verlauf.
  */
-function effektiveBewertung(
-  clip: { id: string; stuntScore: number | null; apparelScore: number | null },
-  track: Track,
-  gunst: Map<string, number>,
-  frische: Map<string, number>,
-): number {
-  return (
-    bewertungVon(clip, track) +
-    RANG_BONUS * ((gunst.get(clip.id) ?? 0.5) - 0.5) +
-    ROTATIONS_BONUS * ((frische.get(clip.id) ?? 0.5) - 0.5)
+export async function juengsterVerlauf(track: Track, anzahl: number): Promise<string[][]> {
+  const quelle = clipSparte(track);
+  const sparten = TRACK_LISTE.filter((t) => clipSparte(t.key) === quelle).map((t) => t.key);
+  const videos = await prisma.promoVideo.findMany({
+    where: { track: { in: sparten }, status: { not: "failed" } },
+    orderBy: { createdAt: "desc" },
+    take: anzahl,
+    select: { scenes: true },
+  });
+  return videos.map((v) =>
+    (Array.isArray(v.scenes) ? (v.scenes as unknown as { clipId?: string }[]) : [])
+      .map((s) => s?.clipId ?? "")
+      .filter(Boolean),
   );
 }
 
 /**
- * Der Kandidatenkreis für einen viralen Edit, in der Reihenfolge, in der er
- * entsteht.
+ * Der Kandidatenkreis fuer einen viralen Edit.
  *
- * Hier zählt die Bewertung, nicht die Rotation. In der Promo-Sparte ist es
- * andersherum: dort werden die am längsten nicht verwendeten Clips bevorzugt,
- * damit die täglichen Videos sich abwechseln. Ein viraler Edit hat aber genau
- * eine Aufgabe - beeindrucken -, und ein mittelmässiger Trick nur deshalb,
- * weil er lange nicht dran war, macht das Video schwächer. Die Rotation
- * entscheidet deshalb nur noch zwischen gleich bewerteten Clips.
+ * Er wird AUSGELOST und nicht mehr von oben abgeschnitten (Begruendung und
+ * Gewichte: siehe clipRotation.ts). Die Qualitaet bleibt gewahrt, weil nur
+ * Clips ab der Schwelle "gut genug" ueberhaupt in die Ziehung kommen. Danach
+ * waehlt Gemini aus diesem Kreis weiterhin, was zum Text passt - die Passung
+ * bleibt, die Abwechslung kommt vom Los.
  *
- * Als eigene Funktion, weil sich hier alles entscheidet, was die Ordner und
- * die Rangfolge von Hand bewirken - und weil sich das ohne Gemini prüfen lässt.
+ * Als eigene Funktion, weil sich hier alles entscheidet, was Ordner, Rangfolge
+ * und Rotation bewirken - und weil sich das ohne Gemini pruefen laesst.
  */
 export async function viraleKandidaten(
   track: Track,
   wantedCount: number,
   ausgeschlossen: string[],
+  zufall: () => number = Math.random,
+  /**
+   * Mit Regieanweisung: der Kreis ist breit (bis 40 Clips) statt ausgelost auf
+   * 15. Verlangt die Anweisung "ein Double Kong" oder "ein Fail zum Schluss",
+   * muss ein solcher Clip ueberhaupt zur Wahl stehen - in einem zufaelligen
+   * Kreis von 15 ist er es meist nicht, und die Anweisung blieb wirkungslos.
+   */
+  breit = false,
 ) {
   // Die Clip-Bibliothek der Sparte - bei den Interaktions-Reels die der Promo-Sparte.
   const quelle = clipSparte(track);
@@ -900,60 +926,67 @@ export async function viraleKandidaten(
   const frische = await rotationsGunst(quelle);
   const nachKrassheit = bewertungsart(track) === "krassheit";
 
-  const grundfilter = {
-    track: quelle,
-    // Nicht CURRENT: siehe MIN_USABLE_ANALYSIS_VERSION. Ein Hochzaehlen der
-    // aktuellen Version darf die Videoerzeugung nicht anhalten.
-    analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION },
-    // Die Mindestbewertung haelt fern, was der Sparte nichts bringt: einen
-    // Clip ohne Trick bei den Reels, einen ohne sichtbare Kleidung dort, wo
-    // die Ware gezeigt werden soll.
-    ...(nachKrassheit
-      ? { stuntScore: { gte: STUNT_SCORE_THRESHOLD } }
-      : { apparelScore: { gte: APPAREL_SCORE_THRESHOLD } }),
-    // Von Hand stillgelegte Clips und Ordner kommen in keinem Video vor.
-    disabled: false,
-    ...(verwendbar ? { rootFolderId: { in: verwendbar } } : {}),
-  } as const;
+  // Mindestbewertung, unter der ein Clip gar nicht erst in Frage kommt: einen
+  // Clip ohne Trick bei den Reels, einen ohne sichtbare Kleidung dort, wo die
+  // Ware gezeigt werden soll. Darueber liegt die Schwelle "gut genug".
+  const basis = nachKrassheit ? STUNT_SCORE_THRESHOLD : APPAREL_SCORE_THRESHOLD;
+  const gute = nachKrassheit ? Math.max(basis, GUTE_BEWERTUNG) : basis;
 
-  // Die Datenbank holt weiter als der Kandidatenkreis am Ende breit ist: die
-  // Rangfolge von Hand verschiebt die Reihenfolge noch, und würde schon hier
-  // auf die Wunschanzahl gekürzt, käme ein hochgezogener Clip nie hinein.
-  //
-  // Der Kreis war bewusst eng - die Gewünschten plus vier -, damit die Auswahl
-  // keinen der stärksten Tricks zugunsten von Abwechslung übergeht. Bei fünf
-  // gewünschten Clips wählte das Modell damit aus neun, und diese neun standen
-  // nach Bewertung fest: Tag für Tag dieselben.
-  //
-  // Jetzt steckt die Rotation in der Bewertung selbst, deshalb ist ein weiter
-  // Kreis nicht mehr gefährlich - er ist die Voraussetzung dafür, dass sie
-  // überhaupt etwas bewirken kann. Die Untergrenze bildet ab, wie viele Clips
-  // tatsächlich rotieren sollen; darunter dreht sich nichts, egal wie hoch der
-  // Bonus steht.
-  const kreisGroesse = Math.max(wantedCount + VIRAL_POOL_SPARE, ROTIERENDER_KREIS);
-
-  const roh = await prisma.clip.findMany({
-    where: ausgeschlossen.length ? { ...grundfilter, id: { notIn: ausgeschlossen } } : grundfilter,
-    // Nur die Vorauswahl aus der Datenbank. Die eigentliche Reihenfolge macht
-    // effektiveBewertung weiter unten - hier wird lediglich sichergestellt,
-    // dass genug Material hereinkommt, damit Handreihenfolge und Frische die
-    // Reihenfolge noch umstellen können.
-    orderBy: [
-      nachKrassheit
-        ? { stuntScore: "desc" as const }
-        : { apparelScore: "desc" as const },
-      { lastUsedAt: { sort: "asc" as const, nulls: "first" as const } },
-    ],
-    take: kreisGroesse * 3,
+  const alle = await prisma.clip.findMany({
+    where: {
+      track: quelle,
+      // Nicht CURRENT: siehe MIN_USABLE_ANALYSIS_VERSION. Ein Hochzaehlen der
+      // aktuellen Version darf die Videoerzeugung nicht anhalten.
+      analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION },
+      ...(nachKrassheit
+        ? { stuntScore: { gte: basis } }
+        : { apparelScore: { gte: basis } }),
+      // Von Hand stillgelegte Clips und Ordner kommen in keinem Video vor.
+      disabled: false,
+      ...(verwendbar ? { rootFolderId: { in: verwendbar } } : {}),
+      ...(ausgeschlossen.length ? { id: { notIn: ausgeschlossen } } : {}),
+    },
   });
 
-  return [...roh]
-    .sort(
-      (a, b) =>
-        effektiveBewertung(b, track, gunst, frische) -
-        effektiveBewertung(a, track, gunst, frische),
-    )
-    .slice(0, kreisGroesse);
+  // So breit wie die Gewuenschten plus Ersatzleute, mindestens aber so, wie
+  // viele Clips tatsaechlich rotieren sollen.
+  const kreisGroesse = Math.max(wantedCount + VIRAL_POOL_SPARE, ROTIERENDER_KREIS);
+
+  const verlauf = await juengsterVerlauf(track, EROEFFNUNG_SPERRE_VIDEOS);
+  const stufe = waehlbareClips(alle, (c) => bewertungVon(c, track), verlauf, {
+    // Breit: die Anweisung entscheidet, nicht die Qualitaetsschwelle - ein
+    // verlangter Fail hat selten 0,6 - und nur die letzten 2 Videos sind gesperrt.
+    gute: breit ? basis : gute,
+    basis,
+    noetig: breit ? Math.min(kreisGroesse, 25) : kreisGroesse,
+    ...(breit ? { sperreVideos: 2 } : {}),
+  });
+
+  const gezogen = ziehe(
+    stufe.liste.map((c) => ({
+      wert: c,
+      gewicht: clipGewicht({
+        bewertung: bewertungVon(c, track),
+        schwelle: gute,
+        frische: frische.get(c.id) ?? 0.5,
+        gunst: gunst.get(c.id) ?? 0.5,
+        neu: c.lastUsedAt === null,
+      }),
+    })),
+    breit ? BREITER_KREIS : kreisGroesse,
+    zufall,
+  );
+
+  if (gezogen.length) {
+    await logActivity(
+      `${trackLabel(track)}: Kandidatenkreis ${gezogen.length} aus ${stufe.liste.length} Clips ausgelost ` +
+        `(Sperre: letzte ${stufe.sperre} Videos, Schwelle ${stufe.schwelle.toFixed(2)}).`,
+      { track },
+    );
+  }
+
+  // Beste zuerst - so sieht Gemini die Kandidaten wie bisher.
+  return gezogen.sort((a, b) => bewertungVon(b, track) - bewertungVon(a, track));
 }
 
 /** Nach dem Vorbild der Referenz: rund eine Sekunde je Einstellung. */
@@ -997,6 +1030,9 @@ const VIRAL_POOL_SPARE = 6;
  * verlangt ein Konzept mehr Einstellungen, gewinnt wantedCount + Ersatzleute.
  */
 const ROTIERENDER_KREIS = Number(process.env.VIRAL_ROTATION_POOL ?? 15);
+
+/** Grösse des Kreises, wenn eine Regieanweisung die Auswahl steuert. */
+const BREITER_KREIS = 40;
 
 export interface ViralComposeOptions {
   /** Text des Overlays - stammt aus dem gewählten Konzept. */
@@ -1211,7 +1247,7 @@ async function waehleAufbauSzene(
   // Bewusst ohne Mindestbewertung: der Aufbau darf ausdrücklich ein ruhiger
   // Clip sein, und genau die sind sonst aussortiert.
   const verwendbar = await usableFolderIds(clipSparte(track));
-  const kandidaten = await prisma.clip.findMany({
+  const alle = await prisma.clip.findMany({
     where: {
       track: clipSparte(track),
       // Verwendbar, nicht aktuell - siehe MIN_USABLE_ANALYSIS_VERSION.
@@ -1220,10 +1256,36 @@ async function waehleAufbauSzene(
       ...(verwendbar ? { rootFolderId: { in: verwendbar } } : {}),
       ...(ausgeschlossen.length ? { id: { notIn: ausgeschlossen } } : {}),
     },
-    orderBy: { lastUsedAt: { sort: "asc", nulls: "first" } },
-    take: 30,
   });
-  if (!kandidaten.length) return null;
+  if (!alle.length) return null;
+
+  // Ausgelost statt "die 30 am laengsten nicht verwendeten": die Gemini-Wahl
+  // fiel immer wieder auf denselben Clip (IMG_1554 eroeffnete 9 von 20
+  // Videos). Gesperrt sind die Eroeffnungen der letzten 10 Videos und alles,
+  // was in den letzten 2 vorkam; reicht das nicht, lockert sich zuerst die
+  // zweite, dann die erste Sperre.
+  const verlauf = await juengsterVerlauf(track, EROEFFNUNG_SPERRE_VIDEOS);
+  const alteEroeffnungen = eroeffnungenDerVideos(verlauf, EROEFFNUNG_SPERRE_VIDEOS);
+  const juengste = clipsDerVideos(verlauf, 2);
+  const MIN_AUSWAHL = 8;
+  let pool = alle.filter((c) => !alteEroeffnungen.has(c.id) && !juengste.has(c.id));
+  if (pool.length < MIN_AUSWAHL) pool = alle.filter((c) => !alteEroeffnungen.has(c.id));
+  if (pool.length < MIN_AUSWAHL) pool = alle;
+
+  const frische = await rotationsGunst(clipSparte(track));
+  const kandidaten = ziehe(
+    pool.map((c) => ({
+      wert: c,
+      gewicht: clipGewicht({
+        bewertung: bewertungVon(c, track),
+        schwelle: 0,
+        frische: frische.get(c.id) ?? 0.5,
+        gunst: 0.5,
+        neu: c.lastUsedAt === null,
+      }),
+    })),
+    10,
+  );
 
   const beschreibungen = await folderDescriptions(clipSparte(track));
   const gewaehlt = await selectSetupClip(
@@ -1495,7 +1557,8 @@ export async function composeViralVideo(
     ...(options.excludeClipIds ?? []),
     ...(aufbau ? [aufbau.clipId] : []),
   ];
-  let candidates = await viraleKandidaten(track, wantedCount, ausgeschlossen);
+  const mitRegie = !!options.themeHint?.trim();
+  let candidates = await viraleKandidaten(track, wantedCount, ausgeschlossen, Math.random, mitRegie);
 
   // Reichen die übrigen Clips nicht für ein Video, ist ein zweites Video mit
   // wiederverwendeten Clips immer noch besser als gar keines - aber es soll im
@@ -1505,7 +1568,7 @@ export async function composeViralVideo(
       `Zu wenige unverbrauchte Clips (${candidates.length}) - für dieses Video werden Clips erneut verwendet.`,
       { level: "error", track },
     );
-    candidates = await viraleKandidaten(track, wantedCount, []);
+    candidates = await viraleKandidaten(track, wantedCount, [], Math.random, mitRegie);
   }
 
   if (candidates.length < 3) {
@@ -1544,16 +1607,41 @@ export async function composeViralVideo(
     zielAnzahl,
     options.hookText,
     options.themeHint ?? "",
+    (hinweis) =>
+      logActivity(`${trackLabel(track)}: Regieanweisung nicht voll erfuellbar - ${hinweis}`, {
+        level: "error",
+        track,
+      }),
   );
+  if (mitRegie) {
+    await logActivity(
+      `${trackLabel(track)}: Regieanweisung "${(options.themeHint ?? "").replace(/\n/g, " ").slice(0, 120)}" - ` +
+        `${candidates.length} Clips zur Wahl, ${orderedIds.length} gewaehlt.`,
+      { track },
+    );
+  }
   const byId = new Map(candidates.map((c) => [c.id, c]));
 
-  const szenenKandidaten = orderedIds
+  let szenenKandidaten = orderedIds
     .map((id) => byId.get(id))
     .filter((c): c is NonNullable<typeof c> => !!c)
     .map((clip) => {
       const { startMs, seconds } = viralSceneWindow(clip);
       return { clipId: clip.id, driveFileId: clip.driveFileId, startMs, seconds };
     });
+
+  // Ohne eigene Eroeffnungsszene eroeffnet, was die Auswahl an die Spitze
+  // stellt - und das war oft derselbe Clip. Hat ihn eines der letzten Videos
+  // schon eroeffnet, rueckt die erste Alternative nach vorn.
+  // Nicht bei einer Regieanweisung: sie kann die erste Szene ausdruecklich
+  // vorgeben ("als erster Clip ein Double Kong"), das darf nicht umgestellt werden.
+  if (!aufbau && !mitRegie) {
+    const verlauf = await juengsterVerlauf(track, EROEFFNUNG_SPERRE_VIDEOS);
+    szenenKandidaten = ersteSzeneWechseln(
+      szenenKandidaten,
+      eroeffnungenDerVideos(verlauf, EROEFFNUNG_SPERRE_VIDEOS),
+    );
+  }
 
   const scenes = fuelleSzenenNachBudget(szenenKandidaten, totalSeconds);
 
@@ -2186,10 +2274,11 @@ async function konzepteFuerLauf(
   const plan = await getViralSchedule(track);
 
   const auswahl = await prisma.concept.findMany({
+    // Archivierte Konzepte kommen nie an die Reihe.
     where:
       plan.conceptMode === "fixed"
-        ? { track, id: { in: plan.conceptIds } }
-        : { track },
+        ? { track, archived: false, id: { in: plan.conceptIds } }
+        : { track, archived: false },
     orderBy: [{ lastUsedAt: { sort: "asc", nulls: "first" } }, { createdAt: "asc" }],
     select: { id: true, title: true },
   });
@@ -2231,8 +2320,8 @@ export async function planViralRun(
   if (!konzepte.length) {
     const hinweis =
       plan.conceptMode === "fixed"
-        ? "Keines der ausgewählten Konzepte existiert noch."
-        : `Noch kein Konzept in der Sparte "${trackLabel(track)}" - ohne Konzept gibt es keinen Text.`;
+        ? "Keines der ausgewählten Konzepte ist aktiv (gelöscht oder archiviert)."
+        : `Kein aktives Konzept in der Sparte "${trackLabel(track)}" - ohne Konzept gibt es keinen Text. (Archivierte zählen nicht.)`;
     await logActivity(`Zeitplan übersprungen: ${hinweis}`, { level: "error", track });
     return { jobIds: [], hinweis };
   }
@@ -2369,7 +2458,7 @@ export async function planSerieRun(
   }
 
   const serien = await prisma.concept.findMany({
-    where: { track, counterNext: { not: null }, serieAktiv: true },
+    where: { track, counterNext: { not: null }, serieAktiv: true, archived: false },
     orderBy: { createdAt: "asc" },
     select: { id: true, title: true },
   });
@@ -2577,11 +2666,13 @@ const DAILY_ANALYZE_LIMIT = 2;
 export async function planDailyJob(
   /** Handversuch (Knopf): ausdrückliche Wahl, ob gepostet wird. Ohne Angabe gilt der Schalter der Sparte. */
   posten?: boolean,
+  /** "promo" oder die deutsche Fassung "promo_de" - jede mit eigenen Vorgaben und eigenem Zeitplan. */
+  track: Track = "promo",
 ): Promise<string | null> {
-  const settings = await getDailySettings();
+  const settings = await getDailySettings(track);
 
   if (!settings.enabled) {
-    await logActivity("Tageslauf übersprungen - im Dashboard abgeschaltet.");
+    await logActivity("Tageslauf übersprungen - im Dashboard abgeschaltet.", { track });
     return null;
   }
 
@@ -2613,18 +2704,24 @@ export async function planDailyJob(
       `Caption ${settings.captionMode === "eigene" ? "eigene (rotierend)" : "per KI"}` +
       (settings.themeHint ? `, Thema "${settings.themeHint}"` : "") +
       ".",
+    { track },
   );
-  await syncClipLibrary();
-  await analyzeUnanalyzedClips(DAILY_ANALYZE_LIMIT);
+  // Die Clips gehoeren der Grundsparte: die deutsche Fassung gleicht sie nicht
+  // noch einmal ab und wertet sie nicht noch einmal aus.
+  if (!istDeutsch(track)) {
+    await syncClipLibrary();
+    await analyzeUnanalyzedClips(DAILY_ANALYZE_LIMIT);
 
-  const offen = await countUnanalyzedClips();
-  if (offen > 0) {
-    await logActivity(
-      `Noch ${offen} Clips ohne Analyse - sie werden an den Folgetagen nachgezogen.`,
-    );
+    const offen = await countUnanalyzedClips();
+    if (offen > 0) {
+      await logActivity(
+        `Noch ${offen} Clips ohne Analyse - sie werden an den Folgetagen nachgezogen.`,
+        { track },
+      );
+    }
   }
 
-  const composed = await composeVideo("promo", {
+  const composed = await composeVideo(track, {
     clipCount: settings.clipCount,
     maxSecondsPerScene: settings.maxSecondsPerScene,
     themeHint: settings.themeHint || undefined,
@@ -2633,6 +2730,7 @@ export async function planDailyJob(
 
   const job = await prisma.promoVideo.create({
     data: {
+      track,
       hookText: composed.hookText,
       scenes: composed.scenes as unknown as object,
       status: "queued",
@@ -2645,15 +2743,15 @@ export async function planDailyJob(
       videoVolume: settings.videoVolume,
       // Der im Dashboard gewählte Ordner für den Tageslauf; null lässt den
       // bisherigen Standard gelten.
-      driveFolderId: await ausgabeOrdnerId("promo", "scheduled"),
-      autoPost: await autoPostFuer("promo", "scheduled", posten),
+      driveFolderId: await ausgabeOrdnerId(track, "scheduled"),
+      autoPost: await autoPostFuer(track, "scheduled", posten),
     },
   });
 
   // Die Rotationszeiger fortschreiben, damit beim nächsten Lauf der jeweils
   // nächste eigene Text/Caption an die Reihe kommt.
   if (neuerHookIndex !== settings.hookIndex || neuerCaptionIndex !== settings.captionIndex) {
-    await merkeRotation(neuerHookIndex, neuerCaptionIndex);
+    await merkeRotation(neuerHookIndex, neuerCaptionIndex, track);
   }
 
   return job.id;
@@ -2665,8 +2763,8 @@ export async function planDailyJob(
  * Das ist der Weg für den Knopf im Dashboard: dort wartet jemand auf das
  * Ergebnis und soll es am Ende derselben Anfrage sehen.
  */
-export async function runDailyJob(posten?: boolean): Promise<string | null> {
-  const jobId = await planDailyJob(posten);
+export async function runDailyJob(posten?: boolean, track: Track = "promo"): Promise<string | null> {
+  const jobId = await planDailyJob(posten, track);
   if (jobId) await processJob(jobId);
   return jobId;
 }

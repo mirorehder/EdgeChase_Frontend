@@ -46,7 +46,8 @@ export function ViralSchedule({
       .catch(() => {});
     fetch(`/api/concepts?track=${track}`, { cache: "no-store" })
       .then((r) => r.json())
-      .then((d) => setKonzepte(d.concepts ?? []))
+      // Archivierte Konzepte stehen nicht zur Auswahl.
+      .then((d) => setKonzepte((d.concepts ?? []).filter((k: { archived?: boolean }) => !k.archived)))
       .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track]);

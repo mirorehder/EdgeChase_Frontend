@@ -46,6 +46,8 @@ interface Patch {
   serieAktiv?: boolean;
   /** Übersteuerung des Fremdmaterials: "auto", "an" oder "aus". */
   foreignMode?: string;
+  /** Archivieren (true) oder wieder aktivieren (false). Kommt allein, ohne Textphasen. */
+  archived?: boolean;
 }
 
 /** Kürzer kann keine Phase sein - darunter ist nichts zu lesen. */
@@ -57,6 +59,20 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
     const concept = await prisma.concept.findUnique({ where: { id: params.id } });
     if (!concept) {
       return NextResponse.json({ error: "Konzept nicht gefunden." }, { status: 404 });
+    }
+
+    // Archivieren bzw. wieder aktivieren: kommt allein und fasst sonst nichts an.
+    // Ein archiviertes Konzept bleibt erhalten, wird aber nirgends mehr verwendet.
+    if (typeof patch.archived === "boolean" && patch.textPhases === undefined) {
+      const updated = await prisma.concept.update({
+        where: { id: params.id },
+        data: { archived: patch.archived },
+      });
+      await logActivity(
+        `Konzept "${updated.title}" ${patch.archived ? "archiviert" : "wieder aktiviert"}.`,
+        { track: trackFromValue(concept.track) },
+      );
+      return NextResponse.json(updated);
     }
 
     const foreignMode: ForeignMode | undefined = FOREIGN_MODES.includes(

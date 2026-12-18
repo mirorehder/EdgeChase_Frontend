@@ -259,6 +259,35 @@ export function ClipLibrary({ track }: { track: Track }) {
     }
   }
 
+  async function loeschen(clip: Clip) {
+    if (
+      !window.confirm(
+        `„${clip.name}“ vollständig löschen?\n\n` +
+          "Der Clip verschwindet aus der Bibliothek, seine Bewertung und die Kopie im Speicher " +
+          "werden entfernt, und er wird beim Ordnerabgleich nicht wieder aufgenommen. " +
+          "Die Datei in Drive bleibt unberührt. Das lässt sich nicht rückgängig machen.\n\n" +
+          "Nur zum Aussetzen reicht der Haken rechts.",
+      )
+    ) {
+      return;
+    }
+    setBusy(clip.id);
+    setNote(null);
+    try {
+      const res = await fetch(`/api/clips/${clip.id}`, { method: "DELETE" });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setClips((alle) => alle.filter((c) => c.id !== clip.id));
+      setOpenId(null);
+      setDraft(null);
+      await load();
+    } catch (err) {
+      setNote(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
   async function clipUmschalten(clip: Clip) {
     // Sofort umschalten, damit der Schalter nicht hängt; kommt ein Fehler,
     // richtet das Neuladen es wieder.
@@ -727,6 +756,14 @@ export function ClipLibrary({ track }: { track: Track }) {
                                   disabled={busy === clip.id}
                                 >
                                   Neu analysieren
+                                </button>
+                                <button
+                                  className="secondary"
+                                  onClick={() => loeschen(clip)}
+                                  disabled={busy === clip.id}
+                                  title="Entfernt den Clip vollständig - nicht nur stillgelegt"
+                                >
+                                  Löschen
                                 </button>
                                 <a
                                   className="drive-link"

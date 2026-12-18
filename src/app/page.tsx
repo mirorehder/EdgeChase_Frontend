@@ -4,7 +4,13 @@ import {
   MIN_USABLE_ANALYSIS_VERSION,
   type ComposedScene,
 } from "@/lib/pipeline";
-import { bewertungsart, clipSparte, erlaubteTrackListe, type Track } from "@/lib/trackClient";
+import {
+  basisSparte,
+  bewertungsart,
+  clipSparte,
+  erlaubteTrackListe,
+  type Track,
+} from "@/lib/trackClient";
 import { TriggerButtons } from "./TriggerButtons";
 import { LiveActivity } from "./LiveActivity";
 import { VideoChat } from "./VideoChat";
@@ -189,6 +195,14 @@ const HINWEIS: Record<Track, string> = {
   clothing:
     "Hier zählt, wie gut die Kleidung zu sehen ist - nicht der Trick. Geschnitten wird auf den " +
     "besten Ausschnitt jedes Clips, der Text stammt aus einem Konzept oder aus dem Dialog.",
+  promo_de:
+    "Die deutsche Fassung der Werbevideos (Zielmarkt DACH): eigene Texte auf Deutsch, die du selbst " +
+    "schreibst, deutsche Bildunterschrift und Hashtags, Ortstag Basel. Dieselben Clips wie die " +
+    "englische Fassung. Eigener Zeitplan - Deutsch und Englisch lassen sich einzeln ein- und ausschalten.",
+  interaktion_de:
+    "Die deutsche Fassung der Interaktions-Reels: Aufruf zum Mitmachen auf Deutsch (Text und Caption " +
+    "schreibst du im Konzept selbst), Ortstag Basel. Dieselben Clips wie die englische Fassung, eigener " +
+    "Zeitplan - einzeln ein- und ausschaltbar.",
 };
 
 export default async function DashboardPage() {
@@ -253,8 +267,9 @@ export default async function DashboardPage() {
           <TriggerButtons track={track} />
           {/* Erstellen und Posten sind ein Ablauf: die Posting-Einstellungen sind ein
               Teil des Täglichen Laufs und stehen in dessen Abschnitt. */}
-          {track === "promo" ? (
+          {basisSparte(track) === "promo" ? (
             <DailySettings
+              track={track}
               postEinstellungen={
                 <PostAutomatik track={track} stand={data.postZeitplan} />
               }
