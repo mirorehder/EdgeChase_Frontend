@@ -1483,3 +1483,10 @@ button.klein {
   background: var(--accent);
   color: #fff;
 }
+
+.ordner-meta {
+  margin-left: 10px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 400;
+}
