@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { env } from "@/lib/env";
+import {
+  formuliereBackflipDm,
+  istBackflipEingeschaltet,
+  istBackflipKommentar,
+} from "@/lib/instagram/backflip";
 import { ladeNutzerProfil } from "@/lib/instagram/graph";
 import { baueInteraktionsCode } from "@/lib/instagram/interaktion";
 import {
@@ -163,8 +168,19 @@ export async function GET(request: NextRequest) {
     });
   }
 
+  if (pruefe === "backflip") {
+    const text = url.searchParams.get("text") ?? "";
+    const name = url.searchParams.get("name");
+    return NextResponse.json({
+      text,
+      trifftBackflip: istBackflipKommentar(text),
+      dm: formuliereBackflipDm(name || null),
+      eingeschaltet: await istBackflipEingeschaltet(),
+    });
+  }
+
   return NextResponse.json({
-    pruefe: ["reel_erkennung", "name", "folge", "dm_vorschau"],
+    pruefe: ["reel_erkennung", "name", "folge", "dm_vorschau", "backflip"],
     beispiel:
       "/api/interaktion-test?pruefe=dm_vorschau&mediaId=REEL_ID&igScopedId=USER_ID&secret=...",
   });

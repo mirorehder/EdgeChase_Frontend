@@ -280,6 +280,56 @@ model InteraktionTeilnahme {
   @@index([igScopedId])
 }
 
+/// Schalter des Backflip-Ablaufs: wer "Backflip" unter ein Video kommentiert und
+/// uns das Video schickt, bekommt den Link zur Backflip-Warteliste.
+model BackflipConfig {
+  id String @id @default("default")
+
+  /// Ablauf ein- oder ausgeschaltet.
+  enabled Boolean @default(true)
+
+  updatedAt DateTime @updatedAt
+}
+
+/// Jede Person, die "Backflip" kommentiert und das Video per DM geschickt hat.
+///
+/// Doppelsperre wie bei der Interaktions-Kampagne: messageId (Meta stellt
+/// Webhooks ggf. mehrfach zu) und (igScopedId, mediaId) - pro Person und Video
+/// geht der Link genau einmal raus.
+model BackflipTeilnahme {
+  id String @id @default(cuid())
+
+  /// Instagram-scoped ID (IGSID) der Person.
+  igScopedId String
+
+  /// Das Video, das die Person geschickt hat.
+  mediaId String
+
+  /// Nachrichten-ID der geteilten DM (Sperre gegen Meta-Doppelzustellung).
+  messageId String @unique
+
+  /// Erkannter Vorname.
+  name String?
+
+  /// Der Kommentar, der den Ablauf ausgelöst hat.
+  kommentar String?
+
+  /// "link_gesendet" | "fehler"
+  status String @default("neu")
+
+  /// Was schiefging.
+  hinweis String?
+
+  /// Wann der Link verschickt wurde.
+  linkGesendetAm DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([igScopedId, mediaId])
+  @@index([createdAt])
+}
+
 /// Ein Web-Push-Abonnement: die Adresse und die Schlüssel, die der Browser
 /// beim Erlauben der Benachrichtigungen ausgehändigt hat. Jedes Gerät je
 /// Person hat sein eigenes.

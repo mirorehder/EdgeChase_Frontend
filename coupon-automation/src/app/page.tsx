@@ -2,6 +2,8 @@ import { prisma } from "@/lib/db";
 import { env } from "@/lib/env";
 import { spracheDesReels } from "@/lib/instagram/namen";
 import { EIGENES_KONTO_HINWEIS, istEffektivAktion } from "@/lib/instagram/verarbeitung";
+import { BACKFLIP_LINK } from "@/lib/instagram/backflip";
+import { BackflipSchalter } from "./BackflipSchalter";
 import { InteraktionSchalter } from "./InteraktionSchalter";
 import { PushEinrichten } from "./PushEinrichten";
 import { Schalter } from "./Schalter";
@@ -144,6 +146,11 @@ export default async function StartSeite() {
     gesamtWartetAufOptin,
     gesamtOptinBeantwortet,
     interaktionTeilnahmen,
+    backflipCfg,
+    backflipTeilnahmen,
+    backflipGesendet,
+    backflipFehler,
+    backflipKommentare,
   ] = await Promise.all([
     prisma.instagramConfig.findUnique({ where: { id: "default" } }),
     prisma.interaktionConfig.findUnique({ where: { id: "default" } }),
@@ -170,6 +177,13 @@ export default async function StartSeite() {
       take: 50,
       where: { status: { not: "uebersprungen" } },
     }),
+    prisma.backflipConfig.findUnique({ where: { id: "default" } }),
+    prisma.backflipTeilnahme.findMany({ orderBy: { createdAt: "desc" }, take: 50 }),
+    prisma.backflipTeilnahme.count({ where: { status: "link_gesendet" } }),
+    prisma.backflipTeilnahme.count({ where: { status: "fehler" } }),
+    // Alle Kommentare mit "Backflip" - ohne die Schreibweisen "back flip" und
+    // "back-flip", die der Ablauf zusätzlich erkennt; als Größenordnung genug.
+    prisma.instagramComment.count({ where: { text: { contains: "backflip", mode: "insensitive" } } }),
   ]);
 
   const verarbeitet = zeilen.filter((z) => z.status === "verarbeitet");
@@ -523,6 +537,53 @@ export default async function StartSeite() {
                 </td>
                 <td>{t.code ? <code>{t.code}</code> : "—"}</td>
                 <td>{t.codeEingeloestAm ? "✅ " + zeitLesbar(t.codeEingeloestAm) : "—"}</td>
+                <td className="ig-schwach">{t.hinweis?.slice(0, 80) ?? "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      <h2 className="abschnitt-titel">Backflip-Warteliste</h2>
+      <p className="subtitle">
+        Wer „Backflip“ unter ein Video kommentiert und uns das Video per DM schickt, bekommt den
+        Link zur Warteliste:{" "}
+        <a href={BACKFLIP_LINK} target="_blank" rel="noreferrer">
+          {BACKFLIP_LINK}
+        </a>
+      </p>
+
+      <BackflipSchalter start={backflipCfg?.enabled ?? true} />
+
+      <p className="ig-schwach">
+        {backflipGesendet} Links verschickt · {backflipFehler} Fehler · {backflipKommentare}{" "}
+        Kommentare mit „Backflip“ insgesamt
+      </p>
+
+      {backflipTeilnahmen.length === 0 ? (
+        <p className="empty-state">Noch niemand hat den Link zur Warteliste bekommen.</p>
+      ) : (
+        <table className="ig-tabelle">
+          <thead>
+            <tr>
+              <th>Zeit</th>
+              <th>Name</th>
+              <th>Kommentar</th>
+              <th>Status</th>
+              <th>Hinweis</th>
+            </tr>
+          </thead>
+          <tbody>
+            {backflipTeilnahmen.map((t) => (
+              <tr key={t.id} className={t.status === "fehler" ? "ig-zeile-fehler" : ""}>
+                <td className="ig-schwach">{zeitLesbar(t.createdAt)}</td>
+                <td>{t.name ?? <span className="ig-schwach">{t.igScopedId.slice(0, 10)}…</span>}</td>
+                <td className="ig-schwach">{t.kommentar?.slice(0, 60) ?? "—"}</td>
+                <td>
+                  <span className={t.status === "link_gesendet" ? "ig-status-ok" : "ig-status-fehler"}>
+                    {t.status === "link_gesendet" ? "Link gesendet" : t.status}
+                  </span>
+                </td>
                 <td className="ig-schwach">{t.hinweis?.slice(0, 80) ?? "—"}</td>
               </tr>
             ))}

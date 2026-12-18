@@ -3,6 +3,7 @@ import { env } from "../env";
 import { sendePush } from "../push";
 import { erstelleGutschein } from "../wix/coupons";
 import { formuliereAntwort, formuliereOptin } from "./antwort";
+import { BACKFLIP_HINWEIS, istBackflipKommentar } from "./backflip";
 import { antworteAufKommentar, ladeMedia, sendePrivateAntwort, type WebhookKommentar } from "./graph";
 import { leseNameAusHandle, leseNameAusText, spracheAusCaption, spracheDesReels } from "./namen";
 import { istEchterName } from "./namenspruefung";
@@ -233,6 +234,12 @@ async function fuehreAus(zeile: {
   // auf den Code "OK" - "ok" sieht für die Namensprüfung aus wie ein Name.
   if (zeile.parentId) {
     return { status: "uebersprungen", hinweis: "Antwort innerhalb eines Threads." };
+  }
+
+  // "Backflip" gehört zur Warteliste (backflip.ts), nicht zum Namens-Automaten:
+  // daraus würde sonst ein Gutschein "BACKFLIP".
+  if (istBackflipKommentar(zeile.text)) {
+    return { status: "uebersprungen", hinweis: BACKFLIP_HINWEIS };
   }
 
   const media = await medienInfo(zeile.mediaId);
