@@ -3,7 +3,7 @@
   "buildCommand": "npm run build",
   "crons": [
     {
-      "path": "/api/nachfassen",
+      "path": "/api/einloesungen",
       "schedule": "0 10 * * *"
     }
   ]

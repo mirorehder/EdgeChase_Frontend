@@ -2,9 +2,10 @@ import { GoogleGenAI } from "@google/genai";
 import { prisma } from "../db";
 import { env } from "../env";
 import { formuliereDm } from "./antwort";
+import { erstelleGutschein, pruefeGutschein } from "../wix/coupons";
 import { sendeDirektNachricht, type EingehendeNachricht } from "./graph";
 import { spracheDesReels } from "./namen";
-import { holeAktiveGueltigTage, holeAktivenRabatt } from "./verarbeitung";
+import { GUTSCHEIN, holeAktiveGueltigTage, holeAktivenRabatt } from "./verarbeitung";
 
 /**
  * Wenn jemand nach einem bereits verschickten Code fragt, den Code erneut
@@ -12,9 +13,13 @@ import { holeAktiveGueltigTage, holeAktivenRabatt } from "./verarbeitung";
  *
  * Ein häufiger Fall: die Erst-DM ist in den Anfragen des privaten Postfachs
  * gelandet, die Person hat sie nie gesehen und schreibt uns nach. Statt einer
- * neuen manuellen Antwort schicken wir automatisch denselben Wortlaut nochmal
- * - so, als wäre nichts gewesen. Aus Sicht der Person ist das das, was sie
- * erwartet.
+ * neuen manuellen Antwort schicken wir automatisch den Code nochmal - so, als
+ * wäre nichts gewesen. Aus Sicht der Person ist das das, was sie erwartet.
+ *
+ * Vor jedem Versand fragen wir Wix, ob der Code noch gilt. Ein abgelaufener
+ * Code wird nie als "noch gültig" verschickt: stattdessen gibt es genau einmal
+ * einen frischen Ersatzcode. Ein bereits eingelöster Code löst keine Nachricht
+ * aus.
  *
  * Strenge Bedingungen, damit hier keine Fremdmarketing entsteht:
  * - Der Absender muss uns früher schon einen Kommentar unter einem Aktions-Reel
@@ -88,7 +93,9 @@ async function fragtNachCode(text: string): Promise<boolean | null> {
 
 export type WiedersendungErgebnis =
   | { ergebnis: "wiederversandt"; commentId: string; code: string }
-  | { ergebnis: "code_nach_optin"; commentId: string; code: string }
+  | { ergebnis: "code_nachgeliefert"; commentId: string; code: string }
+  | { ergebnis: "schon_eingeloest"; commentId: string }
+  | { ergebnis: "kein_gueltiger_code"; commentId: string }
   | { ergebnis: "kein_kommentar" }
   | { ergebnis: "kein_code_gefragt" }
   | { ergebnis: "abkuehlung"; commentId: string }
@@ -133,38 +140,30 @@ export async function verarbeiteEingehendeNachricht(
   });
   const sprache = spracheDesReels(media);
 
-  // ERSTER PFAD: Zwei-Stufen-DM, Teil 2. Die Person hat die Opt-in-DM
-  // bekommen (dmGesendet=true), aber der Code selbst wurde noch nicht
-  // geschickt (codeGesendetAm=null). Jede eingehende Nachricht zählt als
-  // Zustimmung, weil der Kontakt bereits im offenen 24-h-Fenster liegt und
-  // wir sie sonst in den Anfragen zurücklassen würden. Kein Ki-Aufruf, kein
-  // Text-Match - der Reply IST das Opt-in.
-  if (kommentar.dmGesendet && kommentar.codeGesendetAm === null) {
-    const codeText = formuliereDm(
-      kommentar.name,
-      kommentar.couponCode,
+  // ERSTER PFAD: Der Code wurde dieser Person noch nie zugestellt
+  // (codeGesendetAm=null). Das trifft zwei Gruppen:
+  // - Altfälle aus der Zeit der Zwei-Stufen-DM, die nie mit "JA" geantwortet
+  //   haben, und
+  // - Fälle, bei denen die Erst-Nachricht nicht rausging (die öffentliche
+  //   Antwort bat dann um eine DM).
+  // Jede eingehende Nachricht zählt hier als Anfrage - ohne Ki-Prüfung, die
+  // Person hat ja von uns noch nichts bekommen. Es geht nie etwas raus, bevor
+  // die Person selbst schreibt.
+  if (kommentar.codeGesendetAm === null) {
+    return liefereCode({
+      kommentar: { ...kommentar, couponCode: kommentar.couponCode, name: kommentar.name },
+      senderId: nachricht.senderId,
       rabatt,
-      sprache,
       gueltigTage,
-    );
-    try {
-      await sendeDirektNachricht(nachricht.senderId, codeText);
-      await prisma.instagramComment.update({
-        where: { id: kommentar.id },
-        data: { codeGesendetAm: new Date() },
-      });
-      return { ergebnis: "code_nach_optin", commentId: kommentar.id, code: kommentar.couponCode };
-    } catch (fehler) {
-      return {
-        ergebnis: "fehler",
-        hinweis: fehler instanceof Error ? fehler.message : String(fehler),
-      };
-    }
+      sprache,
+      erfolg: "code_nachgeliefert",
+      zeitstempelFeld: "codeGesendetAm",
+    });
   }
 
-  // ZWEITER PFAD: Code wurde bereits (früher oder eben gerade) ausgeliefert.
-  // Nachfragen ("wo ist mein code?") werden hier bearbeitet - mit Ki-
-  // Klassifikation und Abkühlungsfenster gegen Ketten schneller Wiederholung.
+  // ZWEITER PFAD: Code wurde bereits ausgeliefert. Nachfragen ("wo ist mein
+  // code?") werden hier bearbeitet - mit Ki-Klassifikation und
+  // Abkühlungsfenster gegen Ketten schneller Wiederholung.
   if (
     kommentar.codeErneutGesendetAm &&
     Date.now() - kommentar.codeErneutGesendetAm.getTime() < ABKUEHLUNG_MS
@@ -176,21 +175,104 @@ export async function verarbeiteEingehendeNachricht(
   if (gefragt === null) return { ergebnis: "klassifikation_ausgefallen" };
   if (gefragt === false) return { ergebnis: "kein_code_gefragt" };
 
-  const dmText = formuliereDm(
-    kommentar.name,
-    kommentar.couponCode,
+  return liefereCode({
+    kommentar: { ...kommentar, couponCode: kommentar.couponCode, name: kommentar.name },
+    senderId: nachricht.senderId,
     rabatt,
-    sprache,
     gueltigTage,
-  );
+    sprache,
+    erfolg: "wiederversandt",
+    zeitstempelFeld: "codeErneutGesendetAm",
+  });
+}
+
+/** Vermerk im Hinweisfeld, dass für diesen Kommentar schon ein Ersatzcode ausgegeben wurde. */
+const ERSATZCODE_VERMERK = "Ersatzcode";
+
+type Zeile = {
+  id: string;
+  mediaId: string;
+  couponId: string | null;
+  couponCode: string;
+  name: string;
+  hinweis: string | null;
+};
+
+/**
+ * Schickt der Person ihren Code - den bestehenden, solange er gilt, sonst
+ * (einmalig) einen neuen.
+ *
+ * Wix ist die Wahrheit: was in unserer Tabelle als Ablauf stehen könnte, ist
+ * nur gerechnet. Deshalb wird bei jedem Versand der Stand live gelesen, und
+ * der Ablauf in der Nachricht ist der echte.
+ */
+async function liefereCode(auftrag: {
+  kommentar: Zeile;
+  senderId: string;
+  rabatt: number;
+  gueltigTage: number;
+  sprache: "de" | "en";
+  erfolg: "code_nachgeliefert" | "wiederversandt";
+  zeitstempelFeld: "codeGesendetAm" | "codeErneutGesendetAm";
+}): Promise<WiedersendungErgebnis> {
+  const { kommentar, senderId, rabatt, gueltigTage, sprache } = auftrag;
 
   try {
-    await sendeDirektNachricht(nachricht.senderId, dmText);
+    if (!kommentar.couponId) return { ergebnis: "kein_gueltiger_code", commentId: kommentar.id };
+
+    const stand = await pruefeGutschein(kommentar.couponId);
+
+    // Schon eingelöst: die Person hat ihren Rabatt bekommen. Eine Nachricht
+    // mit einem toten Code wäre das Falsche, ein neuer Code wäre ein
+    // Geschenk. Also nichts.
+    if (stand.nutzungen > 0) {
+      await prisma.instagramComment.update({
+        where: { id: kommentar.id },
+        data: { codeEingeloestAm: new Date() },
+      });
+      return { ergebnis: "schon_eingeloest", commentId: kommentar.id };
+    }
+
+    let code = kommentar.couponCode;
+    let gueltigBis = stand.ablauf;
+    let neueDaten: { couponCode?: string; couponId?: string; hinweis?: string } = {};
+
+    if (stand.abgelaufen || gueltigBis === null) {
+      // Abgelaufen: genau ein Ersatzcode je Kommentar, danach ist Schluss.
+      if (kommentar.hinweis?.includes(ERSATZCODE_VERMERK)) {
+        return { ergebnis: "kein_gueltiger_code", commentId: kommentar.id };
+      }
+
+      const neu = await erstelleGutschein({
+        code: kommentar.name,
+        prozent: rabatt,
+        gueltigTage,
+        tag: GUTSCHEIN.tag,
+      });
+      code = neu.code;
+      gueltigBis = neu.ablauf;
+      neueDaten = {
+        couponCode: neu.code,
+        couponId: neu.id,
+        hinweis: [kommentar.hinweis, `${ERSATZCODE_VERMERK} für abgelaufenen ${kommentar.couponCode}`]
+          .filter(Boolean)
+          .join(" | "),
+      };
+    }
+
+    const text = formuliereDm(kommentar.name, code, rabatt, sprache, gueltigBis);
+    await sendeDirektNachricht(senderId, text);
+
     await prisma.instagramComment.update({
       where: { id: kommentar.id },
-      data: { codeErneutGesendetAm: new Date() },
+      data: {
+        ...neueDaten,
+        [auftrag.zeitstempelFeld]: new Date(),
+        // Auch im Pfad "Wo ist mein Code?" ist der Code jetzt zugestellt.
+        ...(auftrag.zeitstempelFeld === "codeErneutGesendetAm" ? {} : { dmGesendet: true }),
+      },
     });
-    return { ergebnis: "wiederversandt", commentId: kommentar.id, code: kommentar.couponCode };
+    return { ergebnis: auftrag.erfolg, commentId: kommentar.id, code };
   } catch (fehler) {
     return {
       ergebnis: "fehler",

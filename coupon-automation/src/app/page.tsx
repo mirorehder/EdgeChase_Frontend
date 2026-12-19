@@ -58,11 +58,9 @@ type KommentarZeile = {
   couponCode: string | null;
   dmGesendet: boolean;
   antwortGesendet: boolean;
-  nachgefasstAm: Date | null;
   codeEingeloestAm: Date | null;
   codeErneutGesendetAm: Date | null;
   codeGesendetAm: Date | null;
-  erinnerungGesendetAm: Date | null;
 };
 
 function KommentarListe({ eintraege }: { eintraege: KommentarZeile[] }) {
@@ -102,17 +100,11 @@ function KommentarListe({ eintraege }: { eintraege: KommentarZeile[] }) {
                 {zeile.couponCode ? (
                   <>
                     <code>{zeile.couponCode}</code>{" "}
-                    {zeile.dmGesendet && zeile.codeGesendetAm === null && (
-                      <span title="Wartet auf Opt-in-Antwort der Person">⏳</span>
+                    {zeile.codeGesendetAm === null && (
+                      <span title="Code noch nicht zugestellt - wird automatisch geschickt, sobald die Person uns eine Nachricht schreibt">⏳</span>
                     )}
                     {zeile.codeErneutGesendetAm && (
                       <span title="Code auf DM-Nachfrage erneut verschickt">📩</span>
-                    )}
-                    {zeile.nachgefasstAm && !zeile.codeEingeloestAm && (
-                      <span title="Nachfass-DM verschickt">🔔</span>
-                    )}
-                    {zeile.erinnerungGesendetAm && !zeile.codeEingeloestAm && (
-                      <span title="Ablauf-Erinnerung verschickt">⏰</span>
                     )}
                     {zeile.codeEingeloestAm && <span title="Eingelöst">✅</span>}
                   </>
@@ -141,10 +133,9 @@ export default async function StartSeite() {
     wartend,
     gesamtCodes,
     gesamtEingeloest,
-    gesamtNachgefasst,
     gesamtWiederversandt,
-    gesamtWartetAufOptin,
-    gesamtOptinBeantwortet,
+    gesamtNichtZugestellt,
+    gesamtZugestellt,
     interaktionTeilnahmen,
     backflipCfg,
     backflipTeilnahmen,
@@ -166,10 +157,15 @@ export default async function StartSeite() {
     prisma.instagramComment.count({ where: { status: "empfangen" } }),
     prisma.instagramComment.count({ where: { couponCode: { not: null } } }),
     prisma.instagramComment.count({ where: { codeEingeloestAm: { not: null } } }),
-    prisma.instagramComment.count({ where: { nachgefasstAm: { not: null } } }),
     prisma.instagramComment.count({ where: { codeErneutGesendetAm: { not: null } } }),
+    // Nur Fälle, bei denen noch etwas passieren kann: älter als sieben Tage
+    // kann Instagram die Person ohnehin nicht mehr von sich aus erreichen.
     prisma.instagramComment.count({
-      where: { dmGesendet: true, codeGesendetAm: null, couponCode: { not: null } },
+      where: {
+        codeGesendetAm: null,
+        couponCode: { not: null },
+        createdAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) },
+      },
     }),
     prisma.instagramComment.count({ where: { codeGesendetAm: { not: null } } }),
     prisma.interaktionTeilnahme.findMany({
@@ -331,21 +327,17 @@ export default async function StartSeite() {
           <div className="label">Codes eingelöst</div>
         </div>
         <div className="stat-card">
-          <div className="value">{gesamtNachgefasst}</div>
-          <div className="label">Nachgefasst</div>
-        </div>
-        <div className="stat-card">
           <div className="value">{gesamtWiederversandt}</div>
           <div className="label">Code erneut geschickt</div>
         </div>
         <div className="stat-card">
           <div className="value">
-            {gesamtOptinBeantwortet}
-            {gesamtWartetAufOptin > 0 && (
-              <span className="ig-schwach"> ({gesamtWartetAufOptin} offen)</span>
+            {gesamtZugestellt}
+            {gesamtNichtZugestellt > 0 && (
+              <span className="ig-schwach"> ({gesamtNichtZugestellt} offen)</span>
             )}
           </div>
-          <div className="label">Opt-in beantwortet</div>
+          <div className="label">Code zugestellt</div>
         </div>
       </div>
 
@@ -373,7 +365,6 @@ export default async function StartSeite() {
               <th>Kommentare</th>
               <th>Codes</th>
               <th>DMs</th>
-              <th>Nachgefasst</th>
               <th>Eingelöst</th>
               <th>Übersprungen</th>
             </tr>
@@ -387,7 +378,6 @@ export default async function StartSeite() {
                   <td>{eintraege.length}</td>
                   <td>{eintraege.filter((z) => z.couponCode).length}</td>
                   <td>{eintraege.filter((z) => z.dmGesendet).length}</td>
-                  <td>{eintraege.filter((z) => z.nachgefasstAm).length}</td>
                   <td>{eintraege.filter((z) => z.codeEingeloestAm).length}</td>
                   <td className="ig-schwach">
                     {eintraege.filter((z) => z.status === "uebersprungen").length}

@@ -29,7 +29,7 @@ import { REEL_KLASSIFIKATION_HINWEISE } from "@/lib/instagram/verarbeitung";
  *    Kommentar in der Zwischenzeit selbst schon beantwortet hat - damit
  *    nichts doppelt beantwortet wird.
  *
- * Zugriff mit dem CRON_SECRET, denselben wie /api/process und /api/nachfassen:
+ * Zugriff mit dem CRON_SECRET, denselben wie /api/process und /api/einloesungen:
  * die Route bewirkt eine automatische Verarbeitung.
  */
 export const runtime = "nodejs";
@@ -43,7 +43,7 @@ const ANSTOSS_MS = 1200;
 
 /**
  * Zwei zulässige Geheimnisse:
- * - CRON_SECRET (dasselbe wie /api/process und /api/nachfassen).
+ * - CRON_SECRET (dasselbe wie /api/process und /api/einloesungen).
  * - PROMO_MEDIA_SECRET - ein dediziertes Zweit-Geheimnis nur für diese Route,
  *   damit die Anbindung an den Promo-Generator ein eigenes, drehbares Wort
  *   bekommt und CRON_SECRET nicht anfassen muss.
