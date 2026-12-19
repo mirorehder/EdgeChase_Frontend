@@ -8,6 +8,7 @@ import {
 } from "@/lib/pipeline";
 import { basisSparte, type Track } from "@/lib/trackClient";
 import { trackFromValue } from "@/lib/trackParam";
+import { bereinigePlan } from "@/lib/konzeptClips";
 
 export const maxDuration = 120;
 export const dynamic = "force-dynamic";
@@ -70,6 +71,12 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       },
       `Konzept „${concept.title}"`,
       posten,
+      {
+        conceptId: concept.id,
+        ordnerIds: concept.ordnerIds,
+        clipPlan: bereinigePlan(concept.clipPlan),
+        postCaption: concept.postCaption,
+      },
     );
 
     return NextResponse.json({ jobId });

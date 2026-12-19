@@ -2,7 +2,13 @@
 
 import { useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
-import { basisSparte, bewertungsart, trackBeschreibung, type Track } from "@/lib/trackClient";
+import {
+  basisSparte,
+  bewertungsart,
+  clipSparte,
+  trackBeschreibung,
+  type Track,
+} from "@/lib/trackClient";
 import { soundBeschriftung, soundEingabePruefen, istVerwendbar } from "@/lib/sound";
 import { PostWahl } from "./PostWahl";
 
@@ -17,6 +23,22 @@ interface TextPhase {
   useReference?: boolean;
   refStartMs?: number;
   refEndMs?: number;
+}
+
+/** Ein Ordner der Clip-Bibliothek, wie ihn /api/folders liefert. */
+interface OrdnerInfo {
+  driveFolderId: string;
+  name: string;
+  clipCount: number;
+  useInVideos: boolean;
+}
+
+/** Ein Abschnitt des Clip-Aufbaus im Editor ("3 Clips aus Ordner A"). */
+interface PlanZeile {
+  anzahl: string;
+  ordnerIds: string[];
+  sekunden: string;
+  label: string;
 }
 
 interface Concept {
@@ -48,7 +70,53 @@ interface Concept {
   soundNote: string | null;
   // Archiviert: bleibt erhalten, wird aber nirgends mehr verwendet.
   archived: boolean;
+  // Aus welchen Ordnern das Konzept Clips nimmt (leer = alle) und der
+  // Clip-Aufbau ("3 aus A, dann 4 aus B"; null = freie Auswahl).
+  ordnerIds?: string[];
+  clipPlan?: { anzahl: number; ordnerIds: string[]; sekunden?: number; label?: string }[] | null;
   createdAt: string;
+}
+
+/**
+ * Wählt Ordner per Knopf - keiner gewählt heisst "alle" (bzw. die des
+ * Konzepts). Eigene Komponente, weil sie sowohl für das Konzept als auch für
+ * jeden Abschnitt des Clip-Aufbaus gebraucht wird.
+ */
+function OrdnerWahl({
+  ordner,
+  gewaehlt,
+  onChange,
+  leerText,
+}: {
+  ordner: OrdnerInfo[];
+  gewaehlt: string[];
+  onChange: (ids: string[]) => void;
+  leerText: string;
+}) {
+  if (!ordner.length) return <span className="clip-meta">Noch keine Ordner abgeglichen.</span>;
+  return (
+    <span className="ordner-wahl">
+      {ordner.map((o) => {
+        const an = gewaehlt.includes(o.driveFolderId);
+        return (
+          <button
+            key={o.driveFolderId}
+            type="button"
+            className={`secondary klein${an ? " aktiv" : ""}`}
+            aria-pressed={an}
+            onClick={() =>
+              onChange(an ? gewaehlt.filter((id) => id !== o.driveFolderId) : [...gewaehlt, o.driveFolderId])
+            }
+            title={`${o.clipCount} Clips`}
+          >
+            {an ? "✓ " : ""}
+            {o.name || "(ohne Namen)"}
+          </button>
+        );
+      })}
+      {gewaehlt.length === 0 && <span className="clip-meta"> {leerText}</span>}
+    </span>
+  );
 }
 
 /** Unter Vercels Grenze von 4,5 MB pro Anfrage, mit Sicherheitsabstand. */
@@ -81,7 +149,11 @@ export function ConceptLibrary({ track }: { track: Track }) {
     theme: string;
     postCaption: string;
     counterNext: string;
+    ordnerIds: string[];
+    plan: PlanZeile[];
   } | null>(null);
+  // Die Ordner der Clip-Bibliothek, aus denen ein Konzept auswaehlen kann.
+  const [ordnerListe, setOrdnerListe] = useState<OrdnerInfo[]>([]);
   const [soundId, setSoundId] = useState<string | null>(null);
   const [soundEntwurf, setSoundEntwurf] = useState("");
   const [soundFehler, setSoundFehler] = useState<string | null>(null);
@@ -107,6 +179,12 @@ export function ConceptLibrary({ track }: { track: Track }) {
 
   useEffect(() => {
     load();
+    // Die Ordner liegen bei der Bibliothek der Sparte (bei einer deutschen
+    // Fassung bei der Grundsparte).
+    fetch(`/api/folders?track=${clipSparte(track)}`, { cache: "no-store" })
+      .then((r) => r.json())
+      .then((d) => setOrdnerListe(d.folders ?? []))
+      .catch(() => {});
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [track]);
 
@@ -378,6 +456,13 @@ export function ConceptLibrary({ track }: { track: Track }) {
       theme: concept.theme ?? "",
       postCaption: concept.postCaption ?? "",
       counterNext: String(concept.counterNext ?? 1),
+      ordnerIds: concept.ordnerIds ?? [],
+      plan: (concept.clipPlan ?? []).map((a) => ({
+        anzahl: String(a.anzahl),
+        ordnerIds: a.ordnerIds ?? [],
+        sekunden: a.sekunden ? String(a.sekunden) : "",
+        label: a.label ?? "",
+      })),
     });
   }
 
@@ -401,6 +486,17 @@ export function ConceptLibrary({ track }: { track: Track }) {
           title: entwurf.title,
           textPhases: entwurf.phases,
           theme: entwurf.theme,
+          ordnerIds: entwurf.ordnerIds,
+          clipPlan: entwurf.plan
+            .map((z) => ({
+              anzahl: Number(z.anzahl) || 0,
+              ordnerIds: z.ordnerIds,
+              ...(Number(z.sekunden.replace(",", ".")) > 0
+                ? { sekunden: Number(z.sekunden.replace(",", ".")) }
+                : {}),
+              ...(z.label.trim() ? { label: z.label.trim() } : {}),
+            }))
+            .filter((z) => z.anzahl > 0),
           ...(eigeneCaption ? { postCaption: entwurf.postCaption } : {}),
           ...(serie ? { counterNext: Number(entwurf.counterNext) || 1 } : {}),
         }),
@@ -645,6 +741,30 @@ export function ConceptLibrary({ track }: { track: Track }) {
                 </span>
                 {concept.theme && (
                   <span className="clip-meta">Regie: {concept.theme}</span>
+                )}
+                {!!concept.ordnerIds?.length && (
+                  <span className="clip-meta">
+                    Ordner:{" "}
+                    {concept.ordnerIds
+                      .map((id) => ordnerListe.find((o) => o.driveFolderId === id)?.name ?? "?")
+                      .join(", ")}
+                  </span>
+                )}
+                {!!concept.clipPlan?.length && (
+                  <span className="clip-meta">
+                    Clip-Aufbau:{" "}
+                    {concept.clipPlan
+                      .map(
+                        (a) =>
+                          `${a.anzahl}${a.label ? ` ${a.label}` : ""}` +
+                          (a.ordnerIds?.length
+                            ? ` aus ${a.ordnerIds
+                                .map((id) => ordnerListe.find((o) => o.driveFolderId === id)?.name ?? "?")
+                                .join(" + ")}`
+                            : ""),
+                      )
+                      .join(" → ")}
+                  </span>
                 )}
                 {eigeneCaption && (
                   <span className="clip-meta">
@@ -891,6 +1011,127 @@ export function ConceptLibrary({ track }: { track: Track }) {
                         wenn egal. Leeren und speichern entfernt die Anweisung.
                       </span>
                     </label>
+
+                    <div className="phase-editor">
+                      <strong>Ordner für dieses Konzept</strong>
+                      <OrdnerWahl
+                        ordner={ordnerListe}
+                        gewaehlt={entwurf.ordnerIds}
+                        onChange={(ids) => setEntwurf({ ...entwurf, ordnerIds: ids })}
+                        leerText="Keiner gewählt = Clips aus allen Ordnern der Sparte."
+                      />
+                      <span className="clip-meta">
+                        Die Ordner gleichst du weiter an der Clip-Bibliothek ab - hier wählt das
+                        Konzept nur aus, welche davon es benutzt.
+                      </span>
+
+                      <strong>Clip-Aufbau (optional)</strong>
+                      <span className="clip-meta">
+                        Der Reihe nach: z. B. 3 Clips aus „Action“, danach 4 aus „Kleidershots“.
+                        Ohne Aufbau wählt die Auswahl frei aus den Ordnern oben.
+                      </span>
+                      {entwurf.plan.map((z, i) => (
+                        <div key={i} className="field-row">
+                          <label>
+                            Anzahl
+                            <input
+                              type="number"
+                              min={1}
+                              max={12}
+                              value={z.anzahl}
+                              onChange={(e) =>
+                                setEntwurf({
+                                  ...entwurf,
+                                  plan: entwurf.plan.map((p, j) =>
+                                    j === i ? { ...p, anzahl: e.target.value } : p,
+                                  ),
+                                })
+                              }
+                            />
+                          </label>
+                          <label>
+                            Sekunden je Clip
+                            <input
+                              value={z.sekunden}
+                              placeholder="2"
+                              onChange={(e) =>
+                                setEntwurf({
+                                  ...entwurf,
+                                  plan: entwurf.plan.map((p, j) =>
+                                    j === i ? { ...p, sekunden: e.target.value } : p,
+                                  ),
+                                })
+                              }
+                            />
+                          </label>
+                          <label>
+                            Bezeichnung
+                            <input
+                              value={z.label}
+                              placeholder="z.B. Action"
+                              onChange={(e) =>
+                                setEntwurf({
+                                  ...entwurf,
+                                  plan: entwurf.plan.map((p, j) =>
+                                    j === i ? { ...p, label: e.target.value } : p,
+                                  ),
+                                })
+                              }
+                            />
+                          </label>
+                          <div>
+                            <span className="clip-meta">Aus diesen Ordnern</span>
+                            <OrdnerWahl
+                              ordner={ordnerListe}
+                              gewaehlt={z.ordnerIds}
+                              onChange={(ids) =>
+                                setEntwurf({
+                                  ...entwurf,
+                                  plan: entwurf.plan.map((p, j) => (j === i ? { ...p, ordnerIds: ids } : p)),
+                                })
+                              }
+                              leerText="Keiner gewählt = die Ordner des Konzepts."
+                            />
+                          </div>
+                          <button
+                            type="button"
+                            className="secondary klein"
+                            onClick={() =>
+                              setEntwurf({ ...entwurf, plan: entwurf.plan.filter((_, j) => j !== i) })
+                            }
+                          >
+                            Abschnitt entfernen
+                          </button>
+                        </div>
+                      ))}
+                      <button
+                        type="button"
+                        className="secondary klein"
+                        onClick={() =>
+                          setEntwurf({
+                            ...entwurf,
+                            plan: [...entwurf.plan, { anzahl: "3", ordnerIds: [], sekunden: "2", label: "" }],
+                          })
+                        }
+                      >
+                        + Abschnitt
+                      </button>
+                      {entwurf.plan.length > 0 && (
+                        <span className="clip-meta">
+                          Zusammen{" "}
+                          {entwurf.plan.reduce((a, z) => a + (Number(z.anzahl) || 0), 0)} Clips,
+                          etwa{" "}
+                          {entwurf.plan
+                            .reduce(
+                              (a, z) =>
+                                a + (Number(z.anzahl) || 0) * (Number(z.sekunden.replace(",", ".")) || 2),
+                              0,
+                            )
+                            .toFixed(1)}{" "}
+                          Sekunden.
+                        </span>
+                      )}
+                    </div>
 
                     {serie && (
                       <label>

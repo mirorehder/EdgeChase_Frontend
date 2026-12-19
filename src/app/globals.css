@@ -1490,3 +1490,18 @@ button.klein {
   font-size: 12px;
   font-weight: 400;
 }
+
+/* Ordner-Auswahl am Konzept: Knoepfe zum An- und Abwaehlen. */
+.ordner-wahl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  align-items: center;
+  margin: 4px 0 8px;
+}
+
+.ordner-wahl button.aktiv {
+  background: var(--accent);
+  color: #fff;
+  border-color: var(--accent);
+}
