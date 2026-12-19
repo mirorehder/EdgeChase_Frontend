@@ -581,6 +581,11 @@ model SourceFolder {
   /// Geht als Kontext sowohl in die Clip-Analyse als auch in die Auswahl ein.
   description String @default("")
 
+  /// Name, wie ihn das Dashboard zeigt - ueberschreibt den Namen aus Drive.
+  /// Der Drive-Name wird bei jedem Abgleich nachgezogen; eine Umbenennung im
+  /// Dashboard waere sonst beim naechsten Abgleich wieder weg.
+  anzeigeName String?
+
   /// Wird der Ordner eingelesen und ausgewertet? Aus heisst: kein Abgleich,
   /// keine Analyse, keine Gemini-Kosten. Bereits eingelesene Clips bleiben
   /// erhalten und werden beim Aufräumen nicht angefasst.

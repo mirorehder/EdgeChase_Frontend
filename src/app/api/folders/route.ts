@@ -106,6 +106,7 @@ export async function PATCH(request: NextRequest) {
 
     await saveFolder(body.id, {
       description: typeof body.description === "string" ? body.description : undefined,
+      anzeigeName: typeof body.anzeigeName === "string" ? body.anzeigeName : undefined,
       autoAnalyze: typeof body.autoAnalyze === "boolean" ? body.autoAnalyze : undefined,
       useInVideos: typeof body.useInVideos === "boolean" ? body.useInVideos : undefined,
     });

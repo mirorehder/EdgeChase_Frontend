@@ -44,7 +44,7 @@ export async function listFolders(track: Track): Promise<SourceFolderView[]> {
     return {
       id: f.id,
       driveFolderId: f.driveFolderId,
-      name: f.name,
+      name: f.anzeigeName?.trim() || f.name,
       description: f.description,
       autoAnalyze: f.autoAnalyze,
       useInVideos: f.useInVideos,
@@ -185,11 +185,13 @@ export async function removeFolder(id: string): Promise<void> {
 
 export async function saveFolder(
   id: string,
-  patch: { description?: string; autoAnalyze?: boolean; useInVideos?: boolean },
+  patch: { description?: string; autoAnalyze?: boolean; useInVideos?: boolean; anzeigeName?: string },
 ): Promise<void> {
   await prisma.sourceFolder.update({
     where: { id },
     data: {
+      // Leer = zurueck auf den Namen aus Drive.
+      ...(patch.anzeigeName !== undefined ? { anzeigeName: patch.anzeigeName.trim().slice(0, 80) || null } : {}),
       ...(patch.description !== undefined ? { description: patch.description.slice(0, 2000) } : {}),
       ...(patch.autoAnalyze !== undefined ? { autoAnalyze: patch.autoAnalyze } : {}),
       ...(patch.useInVideos !== undefined ? { useInVideos: patch.useInVideos } : {}),
