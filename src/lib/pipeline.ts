@@ -66,6 +66,7 @@ import {
 import {
   EROEFFNUNG_SPERRE_VIDEOS,
   GUTE_BEWERTUNG,
+  SPERRE_VIDEOS,
   clipGewicht,
   clipsDerVideos,
   eroeffnungenDerVideos,
@@ -73,6 +74,13 @@ import {
   ziehe,
   waehlbareClips,
 } from "./clipRotation";
+import {
+  bereinigePlan,
+  geltendeOrdner,
+  verteileSekunden,
+  STANDARD_SEKUNDEN,
+  type ClipAbschnitt,
+} from "./konzeptClips";
 import { postenAktiv } from "./postAuto";
 import { trackFromValue } from "./trackParam";
 import { artAusHerkunft, ausgabeOrdnerId } from "./ausgabeOrdner";
@@ -655,6 +663,83 @@ export interface ComposeOptions {
   fixedHookText?: string;
   /** Namen konkret gewünschter Clips. Treffer werden gesetzt, der Rest wird ergänzt. */
   clipNames?: string[];
+  /** Aus welchen Ordnern das Konzept Clips nehmen darf; leer = alle verwendbaren. */
+  ordnerIds?: string[];
+  /** Der Clip-Aufbau des Konzepts ("3 aus Ordner A, dann 4 aus B"); null = freie Auswahl. */
+  clipPlan?: ClipAbschnitt[] | null;
+}
+
+/**
+ * Das Werbevideo nach dem Clip-Aufbau des Konzepts: die Clips kommen je
+ * Abschnitt aus den gewaehlten Ordnern, der Text steht fest (oder Gemini
+ * formuliert nur ihn). Die Auswahl selbst macht kein Modell.
+ */
+async function composeVideoNachPlan(
+  track: Track,
+  options: ComposeOptions,
+  plan: ClipAbschnitt[],
+): Promise<ComposedVideo> {
+  const gewaehlt = await waehleClipsNachPlan(track, plan, [], options.ordnerIds ?? []);
+  if (!gewaehlt.length) {
+    throw new Error(
+      "Der Clip-Aufbau des Konzepts findet keine Clips - Ordner pruefen (analysiert, nicht stillgelegt, als verwendbar markiert?).",
+    );
+  }
+
+  let hookText = options.fixedHookText?.trim() ?? "";
+  if (!hookText) {
+    // Kein fester Text: nur den Hook formulieren lassen, die Clips stehen fest.
+    const recent = await prisma.promoVideo.findMany({
+      where: { track },
+      orderBy: { createdAt: "desc" },
+      take: 10,
+      select: { hookText: true },
+    });
+    const auswahl = await selectScenesAndHook(
+      gewaehlt.map((g) => ({
+        id: g.clip.id,
+        description: g.clip.description ?? "",
+        apparelScore: g.clip.apparelScore ?? 0,
+        folderName: g.clip.sourceFolderName ?? "unbekannt",
+      })),
+      recent.map((v) => v.hookText),
+      { desiredCount: gewaehlt.length, themeHint: options.themeHint || undefined, track },
+    );
+    hookText = auswahl.hookText;
+  }
+
+  const kapazitaeten = gewaehlt.map(({ clip }) => {
+    const start = clip.startMs ?? 0;
+    const ende = clip.endMs ?? start + 3000;
+    return Math.max(0.5, (ende - start) / 1000);
+  });
+  const ziele = gewaehlt.map(({ abschnitt }) => plan[abschnitt].sekunden ?? STANDARD_SEKUNDEN);
+  const sekunden = verteileSekunden(kapazitaeten, ziele, MIN_TOTAL_DURATION_SECONDS);
+
+  const scenes: ComposedScene[] = gewaehlt.map(({ clip }, i) => {
+    const startMs = clip.startMs ?? 0;
+    return {
+      clipId: clip.id,
+      driveFileId: clip.driveFileId,
+      startMs,
+      endMs: startMs + Math.round(sekunden[i] * 1000),
+      seconds: Math.round(sekunden[i] * 100) / 100,
+    };
+  });
+
+  await logActivity(
+    `${trackLabel(track)}: Clip-Aufbau ${plan.map((p) => `${p.anzahl}${p.label ? ` ${p.label}` : ""}`).join(" + ")} - ` +
+      `${scenes.length} Clips, ${scenes.reduce((a, b) => a + b.seconds, 0).toFixed(1)}s. Text: "${hookText.replace(/\n/g, " ").slice(0, 60)}"`,
+    { track },
+  );
+
+  const fileTitle = await erfindeVideoTitel({
+    sceneDescriptions: gewaehlt.map(({ clip }) => clip.description || clip.name),
+    texts: [hookText],
+    track,
+  });
+
+  return { hookText, scenes, fileTitle };
 }
 
 /** Wählt Clips aus und formuliert den Hook-Text - siehe Auftrag 5.2. */
@@ -664,13 +749,17 @@ export async function composeVideo(
 ): Promise<ComposedVideo> {
   const wantedCount = options.clipCount ?? 0;
 
+  // Mit Clip-Aufbau legt das Konzept fest, welche Clips woher kommen.
+  const clipPlan = bereinigePlan(options.clipPlan);
+  if (clipPlan) return composeVideoNachPlan(track, options, clipPlan);
+
   // Bei einer gewünschten Anzahl muss der Kandidatenkreis mitwachsen, sonst
   // kann die Auswahl sie gar nicht erfüllen.
   const poolSize = Math.max(CANDIDATE_POOL_SIZE, wantedCount * 3);
 
   // Die Clip-Bibliothek: bei einer Sprachvariante die der Grundsparte.
   const quelle = clipSparte(track);
-  const verwendbar = await usableFolderIds(quelle);
+  const verwendbar = geltendeOrdner(await usableFolderIds(quelle), options.ordnerIds ?? []);
   const candidates = await prisma.clip.findMany({
     where: {
       track: quelle,
@@ -942,10 +1031,12 @@ export async function viraleKandidaten(
    * Kreis von 15 ist er es meist nicht, und die Anweisung blieb wirkungslos.
    */
   breit = false,
+  /** Aus welchen Ordnern das Konzept Clips nehmen darf; leer = alle verwendbaren. */
+  ordnerIds: string[] = [],
 ) {
   // Die Clip-Bibliothek der Sparte - bei den Interaktions-Reels die der Promo-Sparte.
   const quelle = clipSparte(track);
-  const verwendbar = await usableFolderIds(quelle);
+  const verwendbar = geltendeOrdner(await usableFolderIds(quelle), ordnerIds);
   const gunst = await rangGunst(quelle);
   const frische = await rotationsGunst(quelle);
   const nachKrassheit = bewertungsart(track) === "krassheit";
@@ -1011,6 +1102,102 @@ export async function viraleKandidaten(
 
   // Beste zuerst - so sieht Gemini die Kandidaten wie bisher.
   return gezogen.sort((a, b) => bewertungVon(b, track) - bewertungVon(a, track));
+}
+
+export interface PlanClip {
+  clip: Awaited<ReturnType<typeof prisma.clip.findMany>>[number];
+  /** Zu welchem Abschnitt des Plans der Clip gehoert. */
+  abschnitt: number;
+}
+
+/**
+ * Waehlt die Clips nach dem Clip-Aufbau des Konzepts: je Abschnitt aus dessen
+ * Ordnern (sonst den Ordnern des Konzepts), der Reihe nach, ohne einen Clip
+ * zweimal zu nehmen.
+ *
+ * Gezogen wird wie sonst: gewichtet nach Bewertung, Frische und Handrang, mit
+ * der Sperrfrist der letzten Videos (die sich lockert, wenn zu wenig uebrig
+ * bleibt). Hat ein Abschnitt eigene Ordner gewaehlt, gilt die Mindestbewertung
+ * der Sparte dort nicht mehr (bei den Kleider-Sparten): wer einen Ordner ausdruecklich
+ * waehlt, will aus ihm nehmen - auch Action-Clips, auf denen die Kleidung
+ * nicht gross im Bild ist.
+ *
+ * Eine zu kleine Auswahl bricht nicht ab: es kommen weniger Clips, und das steht
+ * im Protokoll.
+ */
+export async function waehleClipsNachPlan(
+  track: Track,
+  plan: ClipAbschnitt[],
+  ausgeschlossen: string[],
+  konzeptOrdner: string[],
+  zufall: () => number = Math.random,
+): Promise<PlanClip[]> {
+  const quelle = clipSparte(track);
+  const verwendbar = await usableFolderIds(quelle);
+  const gunst = await rangGunst(quelle);
+  const frische = await rotationsGunst(quelle);
+  const nachKrassheit = bewertungsart(track) === "krassheit";
+  const basis = nachKrassheit ? STUNT_SCORE_THRESHOLD : APPAREL_SCORE_THRESHOLD;
+  const gute = nachKrassheit ? Math.max(basis, GUTE_BEWERTUNG) : basis;
+  const verlauf = await juengsterVerlauf(track, SPERRE_VIDEOS);
+  const gesperrt = clipsDerVideos(verlauf, SPERRE_VIDEOS);
+
+  const benutzt = new Set(ausgeschlossen);
+  const ergebnis: PlanClip[] = [];
+
+  for (let a = 0; a < plan.length; a++) {
+    const abschnitt = plan[a];
+    const ordner = geltendeOrdner(verwendbar, konzeptOrdner, abschnitt.ordnerIds);
+    const eigeneOrdner = abschnitt.ordnerIds.length > 0;
+    const mindest = !nachKrassheit && eigeneOrdner ? 0 : basis;
+
+    const zeilen = await prisma.clip.findMany({
+      where: {
+        track: quelle,
+        analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION },
+        disabled: false,
+        ...(ordner !== null ? { rootFolderId: { in: ordner } } : {}),
+        ...(benutzt.size ? { id: { notIn: [...benutzt] } } : {}),
+      },
+    });
+    const brauchbar = zeilen.filter((c) => bewertungVon(c, track) >= mindest);
+    const gut = mindest === 0 ? brauchbar : brauchbar.filter((c) => bewertungVon(c, track) >= gute);
+
+    // Strengste Stufe, die noch genug Clips hergibt.
+    let pool = gut.filter((c) => !gesperrt.has(c.id));
+    if (pool.length < abschnitt.anzahl) pool = gut;
+    if (pool.length < abschnitt.anzahl) pool = brauchbar;
+
+    const gezogen = ziehe(
+      pool.map((c) => ({
+        wert: c,
+        gewicht: clipGewicht({
+          bewertung: bewertungVon(c, track),
+          schwelle: gute,
+          frische: frische.get(c.id) ?? 0.5,
+          gunst: gunst.get(c.id) ?? 0.5,
+          neu: c.lastUsedAt === null,
+        }),
+      })),
+      abschnitt.anzahl,
+      zufall,
+    );
+
+    if (gezogen.length < abschnitt.anzahl) {
+      await logActivity(
+        `${trackLabel(track)}: Clip-Aufbau Abschnitt ${a + 1}` +
+          (abschnitt.label ? ` ("${abschnitt.label}")` : "") +
+          `: gewuenscht ${abschnitt.anzahl}, verfuegbar ${gezogen.length}` +
+          (eigeneOrdner ? " - Ordner pruefen (analysierte, nicht stillgelegte Clips?)." : "."),
+        { level: "error", track },
+      );
+    }
+    for (const clip of gezogen) {
+      benutzt.add(clip.id);
+      ergebnis.push({ clip, abschnitt: a });
+    }
+  }
+  return ergebnis;
 }
 
 /** Nach dem Vorbild der Referenz: rund eine Sekunde je Einstellung. */
@@ -1097,6 +1284,10 @@ export interface ViralComposeOptions {
    * useReference), "an" erzwingt es, "aus" verbietet es (rein eigene Clips).
    */
   foreignMode?: string | null;
+  /** Aus welchen Ordnern das Konzept Clips nehmen darf; leer = alle verwendbaren. */
+  ordnerIds?: string[];
+  /** Der Clip-Aufbau des Konzepts ("3 aus Ordner A, dann 4 aus B"); null = freie Auswahl. */
+  clipPlan?: ClipAbschnitt[] | null;
 }
 
 /** Wie lang die Aufbau-Einstellung höchstens und mindestens sein darf. */
@@ -1267,10 +1458,11 @@ async function waehleAufbauSzene(
   track: Track,
   phase: ConceptTextPhase,
   ausgeschlossen: string[],
+  ordnerIds: string[] = [],
 ): Promise<ComposedScene | null> {
   // Bewusst ohne Mindestbewertung: der Aufbau darf ausdrücklich ein ruhiger
   // Clip sein, und genau die sind sonst aussortiert.
-  const verwendbar = await usableFolderIds(clipSparte(track));
+  const verwendbar = geltendeOrdner(await usableFolderIds(clipSparte(track)), ordnerIds);
   const alle = await prisma.clip.findMany({
     where: {
       track: clipSparte(track),
@@ -1411,9 +1603,17 @@ async function composeViralVideoMitFremdmaterial(
       eigenePhasen.length,
       Math.round(eigeneSekunden / VIRAL_TARGET_SECONDS_PER_SCENE),
     );
-    let candidates = await viraleKandidaten(track, gewuenschteClips, options.excludeClipIds ?? []);
+    const konzeptOrdnerFremd = options.ordnerIds ?? [];
+    let candidates = await viraleKandidaten(
+      track,
+      gewuenschteClips,
+      options.excludeClipIds ?? [],
+      Math.random,
+      false,
+      konzeptOrdnerFremd,
+    );
     if (candidates.length < eigenePhasen.length && (options.excludeClipIds ?? []).length) {
-      candidates = await viraleKandidaten(track, gewuenschteClips, []);
+      candidates = await viraleKandidaten(track, gewuenschteClips, [], Math.random, false, konzeptOrdnerFremd);
     }
     if (!candidates.length) {
       throw new Error(
@@ -1551,9 +1751,13 @@ export async function composeViralVideo(
 
   // Bei mehreren Textphasen bekommt der Aufbau eine eigene, längere
   // Eröffnungseinstellung. Die Montage teilt sich den Rest.
+  // Mit Clip-Aufbau legt das Konzept selbst fest, welche Clips woher kommen -
+  // dann gibt es keine eigene Eroeffnungsszene.
+  const clipPlan = bereinigePlan(options.clipPlan);
+  const konzeptOrdner = options.ordnerIds ?? [];
   const aufbau =
-    phasen.length > 1
-      ? await waehleAufbauSzene(track, phasen[0], options.excludeClipIds ?? [])
+    phasen.length > 1 && !clipPlan
+      ? await waehleAufbauSzene(track, phasen[0], options.excludeClipIds ?? [], konzeptOrdner)
       : null;
 
   const totalSeconds = Math.max(3, gesamtSoll - (aufbau?.seconds ?? 0));
@@ -1582,20 +1786,25 @@ export async function composeViralVideo(
     ...(aufbau ? [aufbau.clipId] : []),
   ];
   const mitRegie = !!options.themeHint?.trim();
-  let candidates = await viraleKandidaten(track, wantedCount, ausgeschlossen, Math.random, mitRegie);
+  const planWahl = clipPlan
+    ? await waehleClipsNachPlan(track, clipPlan, ausgeschlossen, konzeptOrdner)
+    : null;
+  let candidates = planWahl
+    ? planWahl.map((p) => p.clip)
+    : await viraleKandidaten(track, wantedCount, ausgeschlossen, Math.random, mitRegie, konzeptOrdner);
 
   // Reichen die übrigen Clips nicht für ein Video, ist ein zweites Video mit
   // wiederverwendeten Clips immer noch besser als gar keines - aber es soll im
   // Protokoll stehen.
-  if (candidates.length < 3 && ausgeschlossen.length) {
+  if (!planWahl && candidates.length < 3 && ausgeschlossen.length) {
     await logActivity(
       `Zu wenige unverbrauchte Clips (${candidates.length}) - für dieses Video werden Clips erneut verwendet.`,
       { level: "error", track },
     );
-    candidates = await viraleKandidaten(track, wantedCount, [], Math.random, mitRegie);
+    candidates = await viraleKandidaten(track, wantedCount, [], Math.random, mitRegie, konzeptOrdner);
   }
 
-  if (candidates.length < 3) {
+  if (candidates.length < (planWahl ? 1 : 3)) {
     throw new Error(
       `Nicht genug Höhepunkte (stuntScore >= ${STUNT_SCORE_THRESHOLD}) für einen Edit - vorhanden: ${candidates.length}. Erst die Clips der viralen Sparte analysieren.`,
     );
@@ -1626,18 +1835,22 @@ export async function composeViralVideo(
 
   // Der Text des Konzepts geht mit: ohne ihn waehlt die Auswahl nach Spektakel
   // und kann inhaltlich danebenliegen, ohne dass ein Fehler vorliegt.
-  const orderedIds = await selectViralScenes(
-    payload,
-    zielAnzahl,
-    options.hookText,
-    options.themeHint ?? "",
-    (hinweis) =>
-      logActivity(`${trackLabel(track)}: Regieanweisung nicht voll erfuellbar - ${hinweis}`, {
-        level: "error",
-        track,
-      }),
-  );
-  if (mitRegie) {
+  // Mit Clip-Aufbau steht die Auswahl und ihre Reihenfolge fest - Gemini wird
+  // nicht gefragt.
+  const orderedIds = planWahl
+    ? candidates.map((c) => c.id)
+    : await selectViralScenes(
+        payload,
+        zielAnzahl,
+        options.hookText,
+        options.themeHint ?? "",
+        (hinweis) =>
+          logActivity(`${trackLabel(track)}: Regieanweisung nicht voll erfuellbar - ${hinweis}`, {
+            level: "error",
+            track,
+          }),
+      );
+  if (mitRegie && !planWahl) {
     await logActivity(
       `${trackLabel(track)}: Regieanweisung "${(options.themeHint ?? "").replace(/\n/g, " ").slice(0, 120)}" - ` +
         `${candidates.length} Clips zur Wahl, ${orderedIds.length} gewaehlt.`,
@@ -1650,7 +1863,12 @@ export async function composeViralVideo(
     .map((id) => byId.get(id))
     .filter((c): c is NonNullable<typeof c> => !!c)
     .map((clip) => {
-      const { startMs, seconds } = viralSceneWindow(clip);
+      // Mit Clip-Aufbau bestimmt der Abschnitt, wie lange der Clip zu sehen ist.
+      const sek = planWahl?.find((p) => p.clip.id === clip.id);
+      const sekunden = sek ? clipPlan?.[sek.abschnitt]?.sekunden : undefined;
+      const { startMs, seconds } = sekunden
+        ? setupSceneWindow(clip, sekunden)
+        : viralSceneWindow(clip);
       return { clipId: clip.id, driveFileId: clip.driveFileId, startMs, seconds };
     });
 
@@ -1659,7 +1877,7 @@ export async function composeViralVideo(
   // schon eroeffnet, rueckt die erste Alternative nach vorn.
   // Nicht bei einer Regieanweisung: sie kann die erste Szene ausdruecklich
   // vorgeben ("als erster Clip ein Double Kong"), das darf nicht umgestellt werden.
-  if (!aufbau && !mitRegie) {
+  if (!aufbau && !mitRegie && !planWahl) {
     const verlauf = await juengsterVerlauf(track, EROEFFNUNG_SPERRE_VIDEOS);
     szenenKandidaten = ersteSzeneWechseln(
       szenenKandidaten,
@@ -1667,9 +1885,19 @@ export async function composeViralVideo(
     );
   }
 
-  const scenes = fuelleSzenenNachBudget(szenenKandidaten, totalSeconds);
+  // Mit Clip-Aufbau zaehlen alle gewaehlten Clips - das Zeitbudget schneidet
+  // nichts ab, die Laenge ergibt sich aus dem Plan.
+  const scenes = planWahl
+    ? szenenKandidaten.map((k) => ({
+        clipId: k.clipId,
+        driveFileId: k.driveFileId,
+        startMs: k.startMs,
+        endMs: k.startMs + Math.round(k.seconds * 1000),
+        seconds: k.seconds,
+      }))
+    : fuelleSzenenNachBudget(szenenKandidaten, totalSeconds);
 
-  if (scenes.length < VIRAL_MIN_SCENES) {
+  if (scenes.length < (planWahl ? 1 : VIRAL_MIN_SCENES)) {
     throw new Error("Zu wenige verwertbare Höhepunkte für einen Edit.");
   }
 
@@ -2054,6 +2282,13 @@ export async function createJobFromSpec(
   requestedVia: string,
   /** Handversuch: direkt nach dem Render posten (true) oder nur erstellen (false). */
   posten = false,
+  /** Aus einem Konzept: Ordner, Clip-Aufbau, eigene Caption, Zugehoerigkeit. */
+  konzept: {
+    conceptId?: string;
+    ordnerIds?: string[];
+    clipPlan?: ClipAbschnitt[] | null;
+    postCaption?: string | null;
+  } = {},
 ): Promise<string> {
   const composed = await composeVideo(track, {
     clipCount: spec.clipCount,
@@ -2061,6 +2296,8 @@ export async function createJobFromSpec(
     themeHint: spec.themeHint,
     fixedHookText: spec.hookText,
     clipNames: spec.clipNames,
+    ordnerIds: konzept.ordnerIds,
+    clipPlan: konzept.clipPlan,
   });
 
   const job = await prisma.promoVideo.create({
@@ -2072,6 +2309,8 @@ export async function createJobFromSpec(
       origin: "manual",
       textStyle: spec.textStyle,
       fileTitle: composed.fileTitle || null,
+      ...(konzept.postCaption ? { postCaption: konzept.postCaption } : {}),
+      ...(konzept.conceptId ? { conceptId: konzept.conceptId } : {}),
       requestedVia,
       // Festgehalten, damit sie in ein Konzept übernommen werden kann. Aus
       // requestedVia liesse sie sich nur wieder herausraten.
@@ -2590,6 +2829,9 @@ export async function createViralJobFromConcept(
     // Dialog. Ohne sie waehlte jeder Lauf beliebige Hoehepunkte, und die
     // Vorgabe "moeglichst Fails" oder "hohe Spruenge" bliebe wirkungslos.
     themeHint: concept.theme ?? undefined,
+    // Ordnerauswahl und Clip-Aufbau des Konzepts.
+    ordnerIds: concept.ordnerIds,
+    clipPlan: bereinigePlan(concept.clipPlan),
     // Fremdmaterial: falls dieses Konzept einen Ausschnitt der Vorlage 1:1
     // übernimmt, geht das behaltene Referenzvideo samt Übersteuerung mit.
     referenceVideoUrl: concept.referenceVideoUrl,

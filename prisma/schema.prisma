@@ -442,6 +442,16 @@ model Concept {
   /// und dem eingeblendeten Text.
   theme String?
 
+  /// Aus welchen Drive-Ordnern dieses Konzept Clips nehmen darf (driveFolderId).
+  /// Leer = alle Ordner der Sparte, die verwendet werden duerfen. Die Ordner der
+  /// Sparte werden weiter am Generator abgeglichen - das Konzept waehlt nur aus.
+  ordnerIds String[] @default([])
+
+  /// Der Clip-Aufbau: [{ anzahl, ordnerIds, sekunden?, label? }], der Reihe nach.
+  /// "Die ersten 3 Clips aus Ordner A, danach 4 aus Ordner B". null = freie
+  /// Auswahl wie bisher.
+  clipPlan Json?
+
   /// Die Instagram-Bildunterschrift, die der Nutzer selbst für dieses Konzept
   /// schreibt (Sparte "coaching": nie von der KI). Leer = bei Coaching wird der
   /// Hook-Text als Caption genommen, bei den anderen Sparten gilt wie bisher

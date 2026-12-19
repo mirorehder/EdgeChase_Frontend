@@ -1,9 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
+import { Prisma } from "@prisma/client";
 import { prisma } from "@/lib/db";
 import { logActivity } from "@/lib/activity";
 import { trackFromValue } from "@/lib/trackParam";
 import { bucketFromServeUrl, deleteReference, isRenderStorageConfigured } from "@/lib/renderStage";
 import { env } from "@/lib/env";
+import { bereinigeOrdner, bereinigePlan } from "@/lib/konzeptClips";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +50,20 @@ interface Patch {
   foreignMode?: string;
   /** Archivieren (true) oder wieder aktivieren (false). Kommt allein, ohne Textphasen. */
   archived?: boolean;
+  /** Aus welchen Ordnern das Konzept Clips nehmen darf (driveFolderId); leer = alle. */
+  ordnerIds?: string[];
+  /** Der Clip-Aufbau: [{ anzahl, ordnerIds, sekunden?, label? }]; leer/null = freie Auswahl. */
+  clipPlan?: unknown;
+}
+
+/** Die Felder fuer Ordnerauswahl und Clip-Aufbau - nur, was im Patch steht. */
+function ordnerUndPlan(patch: Patch) {
+  return {
+    ...(patch.ordnerIds !== undefined ? { ordnerIds: bereinigeOrdner(patch.ordnerIds) } : {}),
+    ...(patch.clipPlan !== undefined
+      ? { clipPlan: (bereinigePlan(patch.clipPlan) as unknown as object) ?? Prisma.DbNull }
+      : {}),
+  };
 }
 
 /** Kürzer kann keine Phase sein - darunter ist nichts zu lesen. */
@@ -72,6 +88,21 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
         `Konzept "${updated.title}" ${patch.archived ? "archiviert" : "wieder aktiviert"}.`,
         { track: trackFromValue(concept.track) },
       );
+      return NextResponse.json(updated);
+    }
+
+    // Ordnerauswahl und Clip-Aufbau allein (ohne Textphasen).
+    if (
+      patch.textPhases === undefined &&
+      (patch.ordnerIds !== undefined || patch.clipPlan !== undefined)
+    ) {
+      const updated = await prisma.concept.update({
+        where: { id: params.id },
+        data: ordnerUndPlan(patch),
+      });
+      await logActivity(`Konzept "${updated.title}": Ordner und Clip-Aufbau gespeichert.`, {
+        track: trackFromValue(concept.track),
+      });
       return NextResponse.json(updated);
     }
 
@@ -190,6 +221,8 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
         ...(istSerie && patch.serieAktiv !== undefined ? { serieAktiv: !!patch.serieAktiv } : {}),
         // Falls der Schalter im selben Patch mitkommt.
         ...(foreignMode !== undefined ? { foreignMode } : {}),
+        // Ordner und Clip-Aufbau, falls mitgeschickt.
+        ...ordnerUndPlan(patch),
       },
     });
 

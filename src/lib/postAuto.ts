@@ -45,7 +45,7 @@ export interface PostZeitplanStand {
 }
 
 /** Voreinstellung der deutschen Fassungen - im Dashboard frei aenderbar. */
-export const STANDARD_HASHTAGS_DE = "Streetwear Basel Schweiz Streetstyle Fashion EdgeChase";
+export const STANDARD_HASHTAGS_DE = "parkour actionsport baselcity norisknofun streetwear edgechase";
 
 export const STANDARD_ZEITPLAN: PostZeitplanStand = {
   enabled: false,
