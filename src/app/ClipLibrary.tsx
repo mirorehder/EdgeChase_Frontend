@@ -26,6 +26,26 @@ interface Clip {
   analysisError: string | null;
 }
 
+/** Ein Clip aus einer Zusatz-Bibliothek (z. B. dem Sports-Material) - nur zum Ansehen. */
+interface ZusatzClip {
+  id: string;
+  name: string;
+  rootFolderId: string | null;
+  description: string | null;
+  stuntScore: number | null;
+  highlightStartMs: number | null;
+  highlightEndMs: number | null;
+  momentArt: string | null;
+  disabled: boolean;
+  analysisVersion: number | null;
+}
+
+interface ZusatzBibliothek {
+  bibliothek: string;
+  folders: { id: string; driveFolderId: string; name: string; clipCount: number; useInVideos: boolean }[];
+  clips: ZusatzClip[];
+}
+
 interface Folder {
   id: string;
   driveFolderId: string;
@@ -108,6 +128,9 @@ export function ClipLibrary({ track }: { track: Track }) {
   const [offeneOrdner, setOffeneOrdner] = useState<Set<string>>(new Set());
   const [beschreibungen, setBeschreibungen] = useState<Record<string, string>>({});
   const [neuerOrdner, setNeuerOrdner] = useState("");
+  // Material aus anderen Sparten, das Konzepte dieser Sparte wählen können.
+  const [zusatz, setZusatz] = useState<ZusatzBibliothek[]>([]);
+  const [offeneZusatz, setOffeneZusatz] = useState<Set<string>>(new Set());
 
   // Der Clip, der gerade am Finger hängt.
   //
@@ -121,9 +144,10 @@ export function ClipLibrary({ track }: { track: Track }) {
   const geradeGezogen = useRef(false);
 
   async function load() {
-    const res = await fetch(`/api/clips?track=${track}`, { cache: "no-store" });
+    const res = await fetch(`/api/clips?track=${track}&mit=zusatz`, { cache: "no-store" });
     const data = await res.json();
     setClips(data.clips);
+    setZusatz(data.zusatz ?? []);
     setFolders(data.folders ?? []);
     setBeschreibungen(
       Object.fromEntries(
@@ -319,6 +343,31 @@ export function ClipLibrary({ track }: { track: Track }) {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error);
       setFolders(data.folders);
+    } catch (err) {
+      setNote(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  /** Benennt einen Ordner im Dashboard um (der Name in Drive bleibt). Leer = Drive-Name. */
+  async function ordnerUmbenennen(folder: Folder) {
+    const neu = window.prompt(
+      "Neuer Name für den Ordner (leer lassen = Name aus Drive):",
+      folder.name,
+    );
+    if (neu === null) return;
+    setBusy(folder.id);
+    try {
+      const res = await fetch(`/api/folders?track=${track}`, {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ id: folder.id, anzeigeName: neu }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error);
+      setFolders(data.folders);
+      await load();
     } catch (err) {
       setNote(err instanceof Error ? err.message : String(err));
     } finally {
@@ -542,6 +591,14 @@ export function ClipLibrary({ track }: { track: Track }) {
                         />
                         verwenden
                       </label>
+                      <button
+                        className="secondary klein"
+                        title="Im Dashboard umbenennen - der Name in Drive bleibt"
+                        disabled={busy === folder.id}
+                        onClick={() => ordnerUmbenennen(folder)}
+                      >
+                        umbenennen
+                      </button>
                       <button
                         className="ordner-weg"
                         title="Ordner aus dieser Sparte nehmen - die Clips bleiben"
@@ -789,6 +846,86 @@ export function ClipLibrary({ track }: { track: Track }) {
           })}
         </div>
       )}
+
+      {/* Material aus anderen Sparten: nur zum Ansehen. Verwaltet wird es dort,
+          gewaehlt wird es im Konzept (Ordner und Clip-Aufbau). */}
+      {!loading &&
+        zusatz.map((bib) => (
+          <div key={bib.bibliothek} className="zusatz-bibliothek">
+            <p className="chat-hint">
+              Aus den {bib.bibliothek === "sports" ? "Sports-Reels" : bib.bibliothek}: dieses
+              Material liegt in der anderen Sparte und wird dort verwaltet. Hier kannst du es
+              ansehen, im Konzept wählst du es als Ordner aus.
+            </p>
+            {bib.folders.map((f) => {
+              const schluessel = `${bib.bibliothek}:${f.driveFolderId}`;
+              const offen = offeneZusatz.has(schluessel);
+              const meine = bib.clips.filter((c) => c.rootFolderId === f.driveFolderId);
+              return (
+                <div key={schluessel} className="ordner">
+                  <div className="ordner-kopf">
+                    <button
+                      className="ordner-titel"
+                      aria-expanded={offen}
+                      onClick={() =>
+                        setOffeneZusatz((alt) => {
+                          const neu = new Set(alt);
+                          if (neu.has(schluessel)) neu.delete(schluessel);
+                          else neu.add(schluessel);
+                          return neu;
+                        })
+                      }
+                    >
+                      <span className="video-pfeil">{offen ? "▾" : "▸"}</span>
+                      <span>
+                        Sports · {f.name}
+                      </span>
+                      <span className="ordner-zahl">{f.clipCount} Clips</span>
+                    </button>
+                    <span className="ordner-meta">
+                      {f.useInVideos ? "wählbar im Konzept" : "in Sports stillgelegt"}
+                    </span>
+                  </div>
+                  {offen && (
+                    <ul className="clips">
+                      {meine.map((c) => (
+                        <li key={c.id}>
+                          <div className="clip-zeile">
+                            {/* eslint-disable-next-line @next/next/no-img-element */}
+                            <img
+                              className="clip-bild"
+                              src={`/api/clips/${c.id}/thumbnail`}
+                              alt=""
+                              loading="lazy"
+                              onError={(e) => {
+                                e.currentTarget.style.visibility = "hidden";
+                              }}
+                            />
+                            <div className="clip-row">
+                              <span className="clip-name">
+                                {c.name}
+                                {c.disabled && <span className="tag">stillgelegt</span>}
+                                {c.analysisVersion === null && (
+                                  <span className="tag warn">nicht analysiert</span>
+                                )}
+                              </span>
+                              <span className="clip-meta">
+                                {c.stuntScore === null ? "—" : `Trick ${c.stuntScore.toFixed(2)}`}
+                                {c.momentArt === "fail" ? " · Fail" : ""} · Höhepunkt{" "}
+                                {seconds(c.highlightStartMs)}–{seconds(c.highlightEndMs)}s
+                              </span>
+                              <span className="clip-desc">{c.description ?? "Keine Beschreibung"}</span>
+                            </div>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        ))}
 
       {/* Ordner aufnehmen. Steht auch dann da, wenn die Sparte noch gar keinen
           hat - sonst gäbe es für eine neue Sparte keinen Weg hinein. */}

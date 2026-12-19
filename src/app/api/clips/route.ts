@@ -4,6 +4,7 @@ import { CURRENT_ANALYSIS_VERSION } from "@/lib/pipeline";
 import { trackFromRequest } from "@/lib/trackParam";
 import { listFolders } from "@/lib/sourceFolders";
 import { bewertungsart } from "@/lib/trackClient";
+import { zusatzBibliotheken } from "@/lib/pipeline";
 
 // Greift bei jedem Aufruf live auf die Datenbank zu - nicht statisch cachen.
 export const dynamic = "force-dynamic";
@@ -52,9 +53,44 @@ export async function GET(request: NextRequest) {
     take: 500,
   });
 
+  // Mit ?mit=zusatz auch das Material der Zusatz-Bibliotheken (bei Promo: das
+  // Sports-Material) - nur zum Ansehen, verwaltet wird es in seiner Sparte.
+  let zusatz: unknown[] = [];
+  if (request.nextUrl.searchParams.get("mit") === "zusatz") {
+    zusatz = await Promise.all(
+      zusatzBibliotheken(track).map(async (t) => ({
+        bibliothek: t,
+        folders: await listFolders(t),
+        clips: await prisma.clip.findMany({
+          where: { track: t },
+          orderBy: [
+            { manualRank: { sort: "asc", nulls: "last" } },
+            { stuntScore: { sort: "desc", nulls: "last" } },
+            { name: "asc" },
+          ],
+          take: 300,
+          select: {
+            id: true,
+            name: true,
+            rootFolderId: true,
+            description: true,
+            stuntScore: true,
+            highlightStartMs: true,
+            highlightEndMs: true,
+            momentArt: true,
+            durationMs: true,
+            disabled: true,
+            analysisVersion: true,
+          },
+        }),
+      })),
+    );
+  }
+
   return NextResponse.json({
     stats: { total, analyzed, usable },
     clips,
     folders: await listFolders(track),
+    zusatz,
   });
 }
