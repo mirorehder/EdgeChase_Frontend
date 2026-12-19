@@ -31,6 +31,8 @@ interface OrdnerInfo {
   name: string;
   clipCount: number;
   useInVideos: boolean;
+  /** Gesetzt bei Ordnern aus einer Zusatz-Bibliothek (z. B. dem Sports-Material). */
+  bibliothek?: string;
 }
 
 /** Ein Abschnitt des Clip-Aufbaus im Editor ("3 Clips aus Ordner A"). */
@@ -181,7 +183,7 @@ export function ConceptLibrary({ track }: { track: Track }) {
     load();
     // Die Ordner liegen bei der Bibliothek der Sparte (bei einer deutschen
     // Fassung bei der Grundsparte).
-    fetch(`/api/folders?track=${clipSparte(track)}`, { cache: "no-store" })
+    fetch(`/api/folders?track=${clipSparte(track)}&mit=zusatz`, { cache: "no-store" })
       .then((r) => r.json())
       .then((d) => setOrdnerListe(d.folders ?? []))
       .catch(() => {});

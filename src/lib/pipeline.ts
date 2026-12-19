@@ -759,15 +759,18 @@ export async function composeVideo(
 
   // Die Clip-Bibliothek: bei einer Sprachvariante die der Grundsparte.
   const quelle = clipSparte(track);
-  const verwendbar = geltendeOrdner(await usableFolderIds(quelle), options.ordnerIds ?? []);
+  // Aus der eigenen Bibliothek, bei gewaehlten Ordnern auch aus dem Sports-Material.
+  const quellen = await bibliotheksQuellen(track, options.ordnerIds ?? []);
   const candidates = await prisma.clip.findMany({
     where: {
-      track: quelle,
       disabled: false,
-      ...(verwendbar ? { rootFolderId: { in: verwendbar } } : {}),
-      apparelScore: { gte: APPAREL_SCORE_THRESHOLD },
       // Verwendbar, nicht aktuell - siehe MIN_USABLE_ANALYSIS_VERSION.
       analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION },
+      OR: quellen.map((q) => ({
+        track: q.track,
+        ...bewertungsFilter(q.track === quelle ? track : q.track),
+        ...(q.ordner !== null ? { rootFolderId: { in: q.ordner } } : {}),
+      })),
     },
     orderBy: { lastUsedAt: { sort: "asc", nulls: "first" } },
     take: poolSize,
@@ -789,7 +792,8 @@ export async function composeVideo(
   const candidatePayload: ClipCandidate[] = candidates.map((c) => ({
     id: c.id,
     description: c.description ?? "",
-    apparelScore: c.apparelScore ?? 0,
+    // Bei Clips aus dem Sports-Material zaehlt der Trick statt der Kleidung.
+    apparelScore: punkteVon(c, track),
     folderName: c.sourceFolderName ?? "unbekannt",
   }));
 
@@ -981,6 +985,94 @@ function bewertungVon(
 }
 
 /**
+ * Die Wertung eines Clips nach der Bibliothek, aus der er stammt: ein Clip aus
+ * der Sports-Bibliothek zaehlt nach seinem Trick, einer aus der Promo-Bibliothek
+ * nach der Kleidung - egal, in welcher Sparte er gerade verwendet wird.
+ */
+function punkteVon(
+  clip: { track: string; stuntScore: number | null; apparelScore: number | null },
+  vorgabe: Track,
+): number {
+  return bewertungVon(clip, isTrack(clip.track) ? clip.track : vorgabe);
+}
+
+/** Mindestbewertung je Bibliothek: ohne Trick bzw. ohne sichtbare Kleidung kommt ein Clip nicht infrage. */
+function bewertungsFilter(bibliothek: Track) {
+  return bewertungsart(bibliothek) === "krassheit"
+    ? { stuntScore: { gte: STUNT_SCORE_THRESHOLD } }
+    : { apparelScore: { gte: APPAREL_SCORE_THRESHOLD } };
+}
+
+/**
+ * Aus welchen weiteren Bibliotheken eine Sparte Clips waehlen darf, wenn ein
+ * Konzept ausdruecklich einen Ordner daraus waehlt. Die Promo-Sparte (und alles,
+ * was ihre Clips teilt) kann auf das Sports-Material zugreifen: dasselbe
+ * Parkour-Material, schon analysiert mit Trickfenster - nichts wird doppelt
+ * abgeglichen oder ausgewertet. Nur in Apps, die die Sparte Sports bedienen.
+ */
+export function zusatzBibliotheken(track: Track): Track[] {
+  if (clipSparte(track) !== "promo") return [];
+  return (["sports"] as Track[]).filter((t) => erlaubteTrackKeys().includes(t));
+}
+
+/** Eine Bibliothek samt den Ordnern, aus denen gewaehlt werden darf (null = alle). */
+export interface BibliotheksQuelle {
+  track: Track;
+  ordner: string[] | null;
+}
+
+/**
+ * Aus welchen Bibliotheken und Ordnern ein Konzept oder Abschnitt Clips nimmt.
+ *
+ * Ohne Wahl: nur die eigene Bibliothek, alle verwendbaren Ordner (wie bisher).
+ * Mit Wahl: jeder gewaehlte Ordner kommt aus der Bibliothek, in der er steht -
+ * der eigenen oder einer Zusatz-Bibliothek. Ein Ordner, der in der eigenen
+ * Bibliothek steht, geht vor.
+ */
+export async function bibliotheksQuellen(track: Track, gewaehlt: string[]): Promise<BibliotheksQuelle[]> {
+  const eigene = clipSparte(track);
+  const verwendbar = await usableFolderIds(eigene);
+  const zusatz = zusatzBibliotheken(track);
+  if (!gewaehlt.length || !zusatz.length) {
+    return [{ track: eigene, ordner: geltendeOrdner(verwendbar, gewaehlt) }];
+  }
+
+  const fremd: BibliotheksQuelle[] = [];
+  const fremdeIds = new Set<string>();
+  for (const t of zusatz) {
+    const zeilen = await prisma.sourceFolder.findMany({
+      where: { track: t, useInVideos: true, driveFolderId: { in: gewaehlt } },
+      select: { driveFolderId: true },
+    });
+    const ids = zeilen.map((z) => z.driveFolderId).filter((id) => !(verwendbar ?? []).includes(id));
+    if (ids.length) {
+      fremd.push({ track: t, ordner: ids });
+      ids.forEach((id) => fremdeIds.add(id));
+    }
+  }
+
+  const eigeneWahl = gewaehlt.filter((id) => !fremdeIds.has(id));
+  const quellen: BibliotheksQuelle[] = [];
+  if (eigeneWahl.length) quellen.push({ track: eigene, ordner: geltendeOrdner(verwendbar, eigeneWahl) });
+  quellen.push(...fremd);
+  // Lauter unbekannte Ordner: nichts waehlbar, aber kein Zugriff auf alles.
+  return quellen.length ? quellen : [{ track: eigene, ordner: [] }];
+}
+
+/**
+ * Die Clips der Sparte, die zu ihrer Bibliothek gehoeren - plus ihre
+ * Rotations- und Rang-Gunst je Bibliothek, falls mehrere im Spiel sind.
+ */
+async function gunstKarten(quellen: BibliotheksQuelle[]) {
+  const karten = new Map<Track, { gunst: Map<string, number>; frische: Map<string, number> }>();
+  for (const q of quellen) {
+    if (karten.has(q.track)) continue;
+    karten.set(q.track, { gunst: await rangGunst(q.track), frische: await rotationsGunst(q.track) });
+  }
+  return karten;
+}
+
+/**
  * Die Clips der letzten Videos dieser Clip-Bibliothek, neueste zuerst - je
  * Video die Clip-IDs in der Reihenfolge der Szenen (die erste ist also die
  * Eroeffnung, die man zuerst sieht).
@@ -1035,10 +1127,8 @@ export async function viraleKandidaten(
   ordnerIds: string[] = [],
 ) {
   // Die Clip-Bibliothek der Sparte - bei den Interaktions-Reels die der Promo-Sparte.
-  const quelle = clipSparte(track);
-  const verwendbar = geltendeOrdner(await usableFolderIds(quelle), ordnerIds);
-  const gunst = await rangGunst(quelle);
-  const frische = await rotationsGunst(quelle);
+  const quellen = await bibliotheksQuellen(track, ordnerIds);
+  const karten = await gunstKarten(quellen);
   const nachKrassheit = bewertungsart(track) === "krassheit";
 
   // Mindestbewertung, unter der ein Clip gar nicht erst in Frage kommt: einen
@@ -1049,17 +1139,19 @@ export async function viraleKandidaten(
 
   const alle = await prisma.clip.findMany({
     where: {
-      track: quelle,
       // Nicht CURRENT: siehe MIN_USABLE_ANALYSIS_VERSION. Ein Hochzaehlen der
       // aktuellen Version darf die Videoerzeugung nicht anhalten.
       analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION },
-      ...(nachKrassheit
-        ? { stuntScore: { gte: basis } }
-        : { apparelScore: { gte: basis } }),
       // Von Hand stillgelegte Clips und Ordner kommen in keinem Video vor.
       disabled: false,
-      ...(verwendbar ? { rootFolderId: { in: verwendbar } } : {}),
       ...(ausgeschlossen.length ? { id: { notIn: ausgeschlossen } } : {}),
+      // Je Bibliothek (die eigene, bei gewaehlten Ordnern auch Zusatz-
+      // Bibliotheken) mit deren Mindestbewertung und gewaehlten Ordnern.
+      OR: quellen.map((q) => ({
+        track: q.track,
+        ...bewertungsFilter(q.track === clipSparte(track) ? track : q.track),
+        ...(q.ordner !== null ? { rootFolderId: { in: q.ordner } } : {}),
+      })),
     },
   });
 
@@ -1068,7 +1160,7 @@ export async function viraleKandidaten(
   const kreisGroesse = Math.max(wantedCount + VIRAL_POOL_SPARE, ROTIERENDER_KREIS);
 
   const verlauf = await juengsterVerlauf(track, EROEFFNUNG_SPERRE_VIDEOS);
-  const stufe = waehlbareClips(alle, (c) => bewertungVon(c, track), verlauf, {
+  const stufe = waehlbareClips(alle, (c) => punkteVon(c, track), verlauf, {
     // Breit: die Anweisung entscheidet, nicht die Qualitaetsschwelle - ein
     // verlangter Fail hat selten 0,6 - und nur die letzten 2 Videos sind gesperrt.
     gute: breit ? basis : gute,
@@ -1081,10 +1173,10 @@ export async function viraleKandidaten(
     stufe.liste.map((c) => ({
       wert: c,
       gewicht: clipGewicht({
-        bewertung: bewertungVon(c, track),
+        bewertung: punkteVon(c, track),
         schwelle: gute,
-        frische: frische.get(c.id) ?? 0.5,
-        gunst: gunst.get(c.id) ?? 0.5,
+        frische: karten.get(c.track as Track)?.frische.get(c.id) ?? 0.5,
+        gunst: karten.get(c.track as Track)?.gunst.get(c.id) ?? 0.5,
         neu: c.lastUsedAt === null,
       }),
     })),
@@ -1101,7 +1193,7 @@ export async function viraleKandidaten(
   }
 
   // Beste zuerst - so sieht Gemini die Kandidaten wie bisher.
-  return gezogen.sort((a, b) => bewertungVon(b, track) - bewertungVon(a, track));
+  return gezogen.sort((a, b) => punkteVon(b, track) - punkteVon(a, track));
 }
 
 export interface PlanClip {
@@ -1132,10 +1224,6 @@ export async function waehleClipsNachPlan(
   konzeptOrdner: string[],
   zufall: () => number = Math.random,
 ): Promise<PlanClip[]> {
-  const quelle = clipSparte(track);
-  const verwendbar = await usableFolderIds(quelle);
-  const gunst = await rangGunst(quelle);
-  const frische = await rotationsGunst(quelle);
   const nachKrassheit = bewertungsart(track) === "krassheit";
   const basis = nachKrassheit ? STUNT_SCORE_THRESHOLD : APPAREL_SCORE_THRESHOLD;
   const gute = nachKrassheit ? Math.max(basis, GUTE_BEWERTUNG) : basis;
@@ -1147,21 +1235,33 @@ export async function waehleClipsNachPlan(
 
   for (let a = 0; a < plan.length; a++) {
     const abschnitt = plan[a];
-    const ordner = geltendeOrdner(verwendbar, konzeptOrdner, abschnitt.ordnerIds);
+    // Die Ordner des Abschnitts, sonst die des Konzepts - jeder aus der
+    // Bibliothek, in der er steht (auch dem Sports-Material).
+    const gewaehlt = abschnitt.ordnerIds.length ? abschnitt.ordnerIds : konzeptOrdner;
+    const quellen = await bibliotheksQuellen(track, gewaehlt);
+    const karten = await gunstKarten(quellen);
     const eigeneOrdner = abschnitt.ordnerIds.length > 0;
-    const mindest = !nachKrassheit && eigeneOrdner ? 0 : basis;
+    // Ausdruecklich gewaehlter Ordner bei den Kleider-Sparten: ohne
+    // Mindestbewertung fuer sichtbare Kleidung (Action-Clips). Ein Trick-Clip aus
+    // der Sports-Bibliothek braucht dagegen weiter einen erkannten Trick.
+    const lockerFuerKleidung = !nachKrassheit && eigeneOrdner;
 
     const zeilen = await prisma.clip.findMany({
       where: {
-        track: quelle,
         analysisVersion: { gte: MIN_USABLE_ANALYSIS_VERSION },
         disabled: false,
-        ...(ordner !== null ? { rootFolderId: { in: ordner } } : {}),
         ...(benutzt.size ? { id: { notIn: [...benutzt] } } : {}),
+        OR: quellen.map((q) => ({
+          track: q.track,
+          ...(q.track === clipSparte(track) && lockerFuerKleidung ? {} : bewertungsFilter(q.track === clipSparte(track) ? track : q.track)),
+          ...(q.ordner !== null ? { rootFolderId: { in: q.ordner } } : {}),
+        })),
       },
     });
-    const brauchbar = zeilen.filter((c) => bewertungVon(c, track) >= mindest);
-    const gut = mindest === 0 ? brauchbar : brauchbar.filter((c) => bewertungVon(c, track) >= gute);
+    const brauchbar = zeilen;
+    const gut = lockerFuerKleidung
+      ? brauchbar
+      : brauchbar.filter((c) => punkteVon(c, track) >= gute);
 
     // Strengste Stufe, die noch genug Clips hergibt.
     let pool = gut.filter((c) => !gesperrt.has(c.id));
@@ -1172,10 +1272,10 @@ export async function waehleClipsNachPlan(
       pool.map((c) => ({
         wert: c,
         gewicht: clipGewicht({
-          bewertung: bewertungVon(c, track),
+          bewertung: punkteVon(c, track),
           schwelle: gute,
-          frische: frische.get(c.id) ?? 0.5,
-          gunst: gunst.get(c.id) ?? 0.5,
+          frische: karten.get(c.track as Track)?.frische.get(c.id) ?? 0.5,
+          gunst: karten.get(c.track as Track)?.gunst.get(c.id) ?? 0.5,
           neu: c.lastUsedAt === null,
         }),
       })),
@@ -1493,7 +1593,7 @@ async function waehleAufbauSzene(
     pool.map((c) => ({
       wert: c,
       gewicht: clipGewicht({
-        bewertung: bewertungVon(c, track),
+        bewertung: punkteVon(c, track),
         schwelle: 0,
         frische: frische.get(c.id) ?? 0.5,
         gunst: 0.5,
@@ -1626,7 +1726,7 @@ async function composeViralVideoMitFremdmaterial(
       id: c.id,
       description: c.description ?? "",
       momentDescription: c.momentDescription ?? undefined,
-      stuntScore: bewertungVon(c, track),
+      stuntScore: punkteVon(c, track),
       trickMs: (c.highlightEndMs ?? 0) - (c.highlightStartMs ?? 0),
       folderContext: c.rootFolderId ? beschreibungen.get(c.rootFolderId) : undefined,
       momentArt: c.momentArt ?? undefined,
@@ -1818,7 +1918,7 @@ export async function composeViralVideo(
     // nicht neu analysiert ist, bleibt das leer und die lange Beschreibung
     // gilt weiter - die Umstellung braucht also keinen Stichtag.
     momentDescription: c.momentDescription ?? undefined,
-    stuntScore: bewertungVon(c, track),
+    stuntScore: punkteVon(c, track),
     trickMs: (c.highlightEndMs ?? 0) - (c.highlightStartMs ?? 0),
     folderContext: c.rootFolderId ? beschreibungen.get(c.rootFolderId) : undefined,
     // Damit die Auswahl einen Sturz als solchen erkennt: verlangt das Konzept
