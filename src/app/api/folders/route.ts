@@ -8,6 +8,8 @@ import {
 } from "@/lib/sourceFolders";
 import { trackFromRequest } from "@/lib/trackParam";
 import { istBerechtigt } from "@/lib/ingestAuth";
+import { zusatzBibliotheken } from "@/lib/pipeline";
+import { trackBeschreibung } from "@/lib/trackClient";
 
 // Fehlt ein Ordnername, wird er aus Drive geholt - das braucht mehr als die
 // zehn Sekunden, die Vercel voreingestellt gibt.
@@ -26,7 +28,23 @@ export async function GET(request: NextRequest) {
       // trotzdem stehen.
     });
 
-    return NextResponse.json({ folders: await listFolders(track) });
+    const eigene = await listFolders(track);
+
+    // Mit ?mit=zusatz auch die Ordner der Zusatz-Bibliotheken (bei Promo: das
+    // Sports-Material), damit ein Konzept sie waehlen kann. Die Verwaltung der
+    // Ordner bleibt bei ihrer eigenen Sparte.
+    if (request.nextUrl.searchParams.get("mit") === "zusatz") {
+      const extra = [];
+      for (const t of zusatzBibliotheken(track)) {
+        for (const f of await listFolders(t)) {
+          if (!f.useInVideos) continue;
+          extra.push({ ...f, bibliothek: t, name: `${trackBeschreibung(t).kurz} · ${f.name}` });
+        }
+      }
+      return NextResponse.json({ folders: [...eigene, ...extra] });
+    }
+
+    return NextResponse.json({ folders: eigene });
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     return NextResponse.json({ error: message }, { status: 500 });
