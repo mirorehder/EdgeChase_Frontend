@@ -29,7 +29,7 @@ import { REEL_KLASSIFIKATION_HINWEISE } from "@/lib/instagram/verarbeitung";
  *    Kommentar in der Zwischenzeit selbst schon beantwortet hat - damit
  *    nichts doppelt beantwortet wird.
  *
- * Zugriff mit dem CRON_SECRET, denselben wie /api/process und /api/nachfassen:
+ * Zugriff mit dem CRON_SECRET, denselben wie /api/process und /api/einloesungen:
  * die Route bewirkt eine automatische Verarbeitung.
  */
 export const runtime = "nodejs";
@@ -43,7 +43,7 @@ const ANSTOSS_MS = 1200;
 
 /**
  * Zwei zulässige Geheimnisse:
- * - CRON_SECRET (dasselbe wie /api/process und /api/nachfassen).
+ * - CRON_SECRET (dasselbe wie /api/process und /api/einloesungen).
  * - PROMO_MEDIA_SECRET - ein dediziertes Zweit-Geheimnis nur für diese Route,
  *   damit die Anbindung an den Promo-Generator ein eigenes, drehbares Wort
  *   bekommt und CRON_SECRET nicht anfassen muss.
@@ -63,6 +63,7 @@ function istBerechtigt(request: NextRequest): boolean {
 
 export async function POST(request: NextRequest) {
   if (!istBerechtigt(request)) {
+    console.warn("promo-media: Aufruf abgelehnt, Schlüssel passt nicht");
     return NextResponse.json({ error: "Nicht autorisiert." }, { status: 401 });
   }
 
@@ -70,6 +71,7 @@ export async function POST(request: NextRequest) {
   try {
     const koerper = (await request.json()) as { mediaId?: unknown };
     if (typeof koerper.mediaId !== "string" || !/^\d+$/.test(koerper.mediaId)) {
+      console.warn("promo-media: ungültige mediaId", { typ: typeof koerper.mediaId });
       return NextResponse.json(
         { error: "mediaId muss eine numerische Instagram-Media-ID sein." },
         { status: 400 },
@@ -77,8 +79,11 @@ export async function POST(request: NextRequest) {
     }
     mediaId = koerper.mediaId;
   } catch {
+    console.warn("promo-media: ungültiger JSON-Körper");
     return NextResponse.json({ error: "Ungültiger JSON-Körper." }, { status: 400 });
   }
+
+  console.log("promo-media: Anmeldung eingegangen", { mediaId });
 
   // Caption von Meta holen. Klappt das nicht (Rate-Limit, Token abgelaufen,
   // frisch veröffentlichtes Reel noch nicht abrufbar), trotzdem markieren -
@@ -170,6 +175,14 @@ export async function POST(request: NextRequest) {
   if (nachbearbeitet > 0) {
     await stosseVerarbeitungAn(request);
   }
+
+  console.log("promo-media: angemeldet", {
+    mediaId: media.id,
+    nachbearbeitet,
+    externSchonBearbeitet,
+    pruefungFehlgeschlagen,
+    captionFehler,
+  });
 
   return NextResponse.json({
     id: media.id,
