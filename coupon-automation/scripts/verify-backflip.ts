@@ -5,7 +5,7 @@
  *   IG_APP_SECRET=x IG_WEBHOOK_VERIFY_TOKEN=x CRON_SECRET=x WIX_API_KEY=x WIX_SITE_ID=x \
  *   npx tsx scripts/verify-backflip.ts
  */
-import { BACKFLIP_LINK, formuliereBackflipDm, istBackflipKommentar } from "../src/lib/instagram/backflip";
+import { BACKFLIP_LINK, formuliereBackflipDm, istBackflipKommentar, istTestkonto } from "../src/lib/instagram/backflip";
 
 let fehler = 0;
 function pruefe(frage: string, ist: unknown, soll: unknown) {
@@ -28,6 +28,11 @@ pruefe(
 );
 pruefe("DM ohne Namen beginnt mit Hey!", formuliereBackflipDm(null).startsWith("Hey! 👋"), true);
 pruefe("Link", BACKFLIP_LINK, "https://tally.so/r/2jKkqA");
+
+pruefe("Testkonto docmeiro", istTestkonto("docmeiro"), true);
+pruefe("Testkonto @DocMeiro (Schreibweise egal)", istTestkonto("@DocMeiro"), true);
+pruefe("fremdes Konto ist kein Testkonto", istTestkonto("bryan.gainzz"), false);
+pruefe("ohne Handle kein Testkonto", istTestkonto(null), false);
 
 console.log(fehler ? `\n${fehler} Prüfung(en) fehlgeschlagen.` : "\nAlles in Ordnung.");
 process.exit(fehler ? 1 : 0);
