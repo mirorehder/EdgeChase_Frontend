@@ -177,6 +177,14 @@ function SpartenZeichen({ track }: { track: Track }) {
           <path d="M4 5.5h16v10.5H10.5L6 20v-4H4z" />
         </svg>
       );
+    // Backflip: Pfeil im Kreis - die Rolle rückwärts.
+    case "backflip":
+      return (
+        <svg {...gemeinsam} className="tab-zeichen">
+          <path d="M19.5 12a7.5 7.5 0 1 1-2.2-5.3" />
+          <path d="M19.5 3.8v4.4h-4.4" />
+        </svg>
+      );
     // Serie: Kalenderblatt mit Zähler.
     case "serie":
       return (

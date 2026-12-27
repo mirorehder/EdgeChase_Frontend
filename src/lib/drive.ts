@@ -465,6 +465,11 @@ function outputFolderSettings(track: Track): { name: string; pinned: string | nu
         name: process.env.DRIVE_COACHING_OUTPUT_FOLDER_NAME || "Coaching Videos",
         pinned: process.env.DRIVE_COACHING_OUTPUT_FOLDER_ID || null,
       };
+    case "backflip":
+      return {
+        name: process.env.DRIVE_BACKFLIP_OUTPUT_FOLDER_NAME || "Backflip Videos",
+        pinned: process.env.DRIVE_BACKFLIP_OUTPUT_FOLDER_ID || null,
+      };
     case "serie":
       return {
         name: process.env.DRIVE_SERIE_OUTPUT_FOLDER_NAME || "Daily Serien",

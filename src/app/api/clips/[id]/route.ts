@@ -47,7 +47,8 @@ export async function PATCH(request: NextRequest, { params }: { params: { id: st
     // Die Sparte des Clips zählt, nicht die mitgeschickte - sonst liesse sich
     // ein Promo-Clip über einen präparierten Aufruf umwidmen.
     const track = trackFromValue(clip.track);
-    const viral = track === "viral";
+    // Trickfenster-Sparten (Doc Meiro, Backflip). Sports bleibt bewusst wie bisher.
+    const viral = track === "viral" || track === "backflip";
 
     const vorher = viral
       ? { start: clip.highlightStartMs, end: clip.highlightEndMs }

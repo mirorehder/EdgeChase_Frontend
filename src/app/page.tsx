@@ -184,6 +184,11 @@ const HINWEIS: Record<Track, string> = {
     "Videos, die Coaching-Anfragen bringen (z. B. „Willst du das lernen? Schick mir eine DM“). " +
     "Clips und Quellordner kommen von Doc Meiro Reels - schon analysiert, nichts wird doppelt " +
     "ausgewertet. Texte und Regie schreibst du selbst als Konzept. Beim Posten ist der Ort immer Basel.",
+  backflip:
+    "Videos, die zur Backflip-Warteliste aufrufen („Kommentiere Backflip“). Eigene Clip-Bibliothek: " +
+    "der Drive-Ordner „Backflip Footage“. Der Sound kommt aus demselben Pool wie bei Doc Meiro und " +
+    "EdgeChase Sports. Texte und Regie schreibst du selbst als Konzept; ohne eigene Caption steht der " +
+    "Aufruf unter dem Video. Die DM mit dem Link schickt der Gutschein-Automat. Beim Posten ist der Ort Basel.",
   serie:
     "Tägliche Serien mit Zähler, z. B. „Day {n} of posting until Red Bull contacts me“. Jedes " +
     "Konzept ist eine Serie: der Text trägt {n}, und die Zahl steigt mit jedem Video um 1. Erzeugen " +

@@ -227,11 +227,17 @@ function captionRohFuer(
   video: { postCaption: string | null; fileTitle: string | null; hookText: string },
 ): string {
   const hook = video.hookText.replace(/\n/g, " ");
+  // Ohne eigene Caption trägt der Aufruf zur Warteliste das Video: der
+  // Gutschein-Automat reagiert auf das Wort "Backflip" im Kommentar.
+  if (track === "backflip") return video.postCaption?.trim() || `${hook}\n\n${BACKFLIP_AUFRUF}`;
   if (trackBeschreibung(track).eigeneCaption) return video.postCaption?.trim() || hook;
   return video.postCaption || video.fileTitle || hook;
 }
 
 const BASEL_LOCATION_ID = "108671032497097";
+
+/** Der Aufruf unter jedem Backflip-Video, wenn das Konzept keine eigene Caption hat. */
+export const BACKFLIP_AUFRUF = "Kommentiere „Backflip“ und wir schicken dir die Warteliste rüber. 🤸";
 
 export function ortstagFuer(track: Track): string | null {
   const promo = process.env.IG_LOCATION_ID_PROMO?.trim() || null;
@@ -240,6 +246,8 @@ export function ortstagFuer(track: Track): string | null {
   if (istDeutsch(track)) return promo || BASEL_LOCATION_ID;
   if (track === "promo") return promo;
   if (track === "coaching") return process.env.IG_LOCATION_ID_COACHING?.trim() || BASEL_LOCATION_ID;
+  // Der Backflip-Workshop findet in Basel statt.
+  if (track === "backflip") return process.env.IG_LOCATION_ID_BACKFLIP?.trim() || BASEL_LOCATION_ID;
   return null;
 }
 

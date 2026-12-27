@@ -15,6 +15,7 @@
   --sports: #3ecf8e;
   --clothing: #c084fc;
   --coaching: #f59e0b;
+  --backflip: #38bdf8;
   --serie: #38bdf8;
 }
 
@@ -780,6 +781,16 @@ button.klein {
   --accent: var(--coaching);
 }
 
+.sparte-backflip.aktiv {
+  color: var(--text);
+  border-color: var(--backflip);
+  background: color-mix(in srgb, var(--backflip) 12%, var(--surface));
+}
+
+.sparte-inhalt-backflip {
+  --accent: var(--backflip);
+}
+
 .sparte-serie.aktiv {
   color: var(--text);
   border-color: var(--serie);
@@ -908,6 +919,9 @@ button.klein {
   }
   .tab-coaching.aktiv {
     color: var(--coaching);
+  }
+  .tab-backflip.aktiv {
+    color: var(--backflip);
   }
   .tab-clothing.aktiv {
     color: var(--clothing);

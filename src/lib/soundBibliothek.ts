@@ -318,6 +318,8 @@ export function videoBeschreibung(
       ? "Streetwear-Reel mit Aufruf zum Mitmachen (folgen, markieren, Video schicken)"
       : basis === "promo" || basis === "clothing"
       ? "Streetwear-Werbevideo"
+      : track === "backflip"
+        ? "Backflip-Reel mit Aufruf zur Warteliste für den Backflip-Workshop"
       : track === "coaching"
         ? "Parkour-Coaching-Reel"
         : track === "serie"
