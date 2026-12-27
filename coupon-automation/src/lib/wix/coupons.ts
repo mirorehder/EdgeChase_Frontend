@@ -106,14 +106,24 @@ export async function freierCode(wunsch: string): Promise<string> {
   return `${basis}${Math.floor(Math.random() * 900 + 100)}`;
 }
 
+export type GutscheinStand = {
+  /** Wie oft der Code bisher eingelöst wurde. */
+  nutzungen: number;
+  /** Echter Ablaufzeitpunkt laut Wix (null, wenn Wix keinen nennt). */
+  ablauf: Date | null;
+  /** Ist der Code laut Wix abgelaufen oder deaktiviert? */
+  abgelaufen: boolean;
+};
+
 /**
- * Wie oft ein Gutschein bisher eingelöst wurde.
+ * Liest den aktuellen Stand eines Gutscheins direkt bei Wix.
  *
- * Wix führt den Zähler auf dem Gutschein selbst - hier reicht ein Blick auf
- * `numberOfUsages`. Die Endung "GET .../coupons/{id}" liefert genau einen
- * Datensatz, keine Paginierung nötig.
+ * Wix führt Einlösungen (`numberOfUsages`) und Ablauf (`expirationTime`) auf
+ * dem Gutschein selbst. Die Endung "GET .../coupons/{id}" liefert genau einen
+ * Datensatz, keine Paginierung nötig. Diese Quelle ist maßgeblich - was in
+ * unserer Datenbank als Ablauf steht, ist nur eine Rechnung.
  */
-export async function nutzungen(couponId: string): Promise<number> {
+export async function pruefeGutschein(couponId: string): Promise<GutscheinStand> {
   const antwort = await fetch(`${COUPONS_URL}/${couponId}`, {
     method: "GET",
     headers: {
@@ -129,9 +139,27 @@ export async function nutzungen(couponId: string): Promise<number> {
   }
 
   const daten = (text ? JSON.parse(text) : {}) as {
-    coupon?: { numberOfUsages?: number };
+    coupon?: {
+      numberOfUsages?: number;
+      expired?: boolean;
+      specification?: { expirationTime?: string; active?: boolean };
+    };
   };
-  return daten.coupon?.numberOfUsages ?? 0;
+
+  const coupon = daten.coupon;
+  const ablaufMs = Number(coupon?.specification?.expirationTime);
+  const ablauf = Number.isFinite(ablaufMs) && ablaufMs > 0 ? new Date(ablaufMs) : null;
+  const abgelaufen =
+    coupon?.expired === true ||
+    coupon?.specification?.active === false ||
+    (ablauf !== null && ablauf.getTime() <= Date.now());
+
+  return { nutzungen: coupon?.numberOfUsages ?? 0, ablauf, abgelaufen };
+}
+
+/** Wie oft ein Gutschein bisher eingelöst wurde. */
+export async function nutzungen(couponId: string): Promise<number> {
+  return (await pruefeGutschein(couponId)).nutzungen;
 }
 
 export type NeuerGutschein = {
@@ -157,7 +185,7 @@ export async function erstelleGutscheinMitAblauf(vorgabe: {
   prozent: number;
   ablaufZeitpunkt: Date;
   tag: string;
-}): Promise<{ id: string; code: string }> {
+}): Promise<{ id: string; code: string; ablauf: Date }> {
   const jetzt = Date.now();
   const ablauf = vorgabe.ablaufZeitpunkt.getTime();
 
@@ -170,12 +198,16 @@ export async function erstelleGutscheinMitAblauf(vorgabe: {
         startTime: String(jetzt),
         expirationTime: String(ablauf),
         usageLimit: 1,
+        // Rabatt gilt auf den ganzen Warenkorb. Wix-Vorgabe wäre "nur ein
+        // Artikel" - bei einem Warenkorb mit mehreren Produkten sieht der
+        // Rabatt dann winzig aus und der Code wird nicht eingelöst.
+        limitedToOneItem: false,
         scope: { namespace: "stores" },
         percentOffRate: vorgabe.prozent,
         tags: [vorgabe.tag],
       },
     });
-    return { id: antwort.id, code };
+    return { id: antwort.id, code, ablauf: new Date(ablauf) };
   };
 
   const code = await freierCode(vorgabe.code);
@@ -199,7 +231,7 @@ export async function erstelleGutscheinMitAblauf(vorgabe: {
  */
 export async function erstelleGutschein(
   vorgabe: NeuerGutschein,
-): Promise<{ id: string; code: string }> {
+): Promise<{ id: string; code: string; ablauf: Date }> {
   const jetzt = Date.now();
   const ablauf = jetzt + vorgabe.gueltigTage * 24 * 60 * 60 * 1000;
 
@@ -214,12 +246,16 @@ export async function erstelleGutschein(
         expirationTime: String(ablauf),
         // Einmal einlösbar, über alle Kundinnen und Kunden hinweg.
         usageLimit: 1,
+        // Rabatt gilt auf den ganzen Warenkorb. Wix-Vorgabe wäre "nur ein
+        // Artikel" - bei einem Warenkorb mit mehreren Produkten sieht der
+        // Rabatt dann winzig aus und der Code wird nicht eingelöst.
+        limitedToOneItem: false,
         scope: { namespace: "stores" },
         percentOffRate: vorgabe.prozent,
         tags: [vorgabe.tag],
       },
     });
-    return { id: antwort.id, code };
+    return { id: antwort.id, code, ablauf: new Date(ablauf) };
   };
 
   const code = await freierCode(vorgabe.code);

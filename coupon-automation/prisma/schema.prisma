@@ -62,17 +62,15 @@ model InstagramComment {
   dmGesendet      Boolean @default(false)
   antwortGesendet Boolean @default(false)
 
-  /// Wann die Nachfass-DM verschickt wurde (48 Stunden nach der Erstellung,
-  /// falls der Code bis dahin nicht eingelöst wurde).
-  ///
-  /// Doppelter Zweck: der Zeitstempel dient auch als Sperre gegen mehrfaches
-  /// Nachfassen - solange er gesetzt ist, wird die Zeile nicht mehr in die
-  /// Warteschlange aufgenommen, unabhängig davon, wie oft der Aufräumjob läuft.
+  /// Veraltet: früher der Zeitpunkt einer Nachfass-DM. Diese DMs gibt es nicht
+  /// mehr (Instagram erlaubt pro Kommentar nur eine private Antwort). Das Feld
+  /// bleibt nur, damit die alten Einträge erhalten bleiben; es wird nicht mehr
+  /// beschrieben.
   nachgefasstAm DateTime?
 
-  /// Wann Wix meldet, dass der Code eingelöst wurde. Wird beim Nachfass-Lauf
-  /// gefüllt, wenn Wix positive Nutzungen zurückgibt - danach entfällt das
-  /// Nachfassen (und die Zeile taucht in der Umsatzstatistik auf).
+  /// Wann Wix zum ersten Mal gemeldet hat, dass der Code eingelöst wurde.
+  /// Wird von der täglichen Einlösungs-Prüfung (einloesungen.ts) oder beim
+  /// erneuten Versand gesetzt. Es geht dabei keine Nachricht an die Person.
   codeEingeloestAm DateTime?
 
   /// Wann der Code auf DM-Nachfrage der Person erneut verschickt wurde. Dient
@@ -81,20 +79,16 @@ model InstagramComment {
   /// Doppel-Versenden bei mehrfacher Nachfrage kurz hintereinander.
   codeErneutGesendetAm DateTime?
 
-  /// Wann der Code als DM tatsächlich an die Person raus ist. Mit dem
-  /// Zwei-Stufen-DM-Ablauf ist das erst nach dem Opt-in der Person: die
-  /// erste DM (dmGesendet) ist nur die JA-Nachfrage, der Code kommt in einer
-  /// zweiten DM aus wiedersendung.ts.
-  ///
-  /// Für alte Zeilen (vor Umstellung auf Zwei-Stufen-DM) wird dieses Feld in
-  /// der Migration auf updatedAt gesetzt - dort war der Code Teil der Erst-DM,
-  /// also gilt er als ausgeliefert.
+  /// Wann der Code der Person tatsächlich zugestellt wurde. Seit der
+  /// Umstellung steht der Code gleich in der ersten privaten Antwort auf den
+  /// Kommentar; dann ist dieses Feld sofort gesetzt. Bleibt es leer (alte
+  /// Zeilen aus der Zeit der "JA"-Abfrage, oder die erste Nachricht ging nicht
+  /// raus), wird der Code erst geschickt, wenn die Person uns selbst schreibt
+  /// (wiedersendung.ts) - vorher geht nichts raus.
   codeGesendetAm DateTime?
 
-  /// Wann die Ablauf-Erinnerung raus ist (ca. 12 h vor Ende der 7-Tage-
-  /// Gültigkeit). Dient als Sperre gegen Mehrfach-Versand: solange der
-  /// Zeitstempel gesetzt ist - egal ob Versand erfolgreich oder Meta die
-  /// DM abgelehnt hat - wird die Zeile nicht erneut aufgegriffen.
+  /// Veraltet: früher der Zeitpunkt einer Ablauf-Erinnerung per DM. Diese
+  /// Erinnerung gibt es nicht mehr; das Feld wird nicht mehr beschrieben.
   erinnerungGesendetAm DateTime?
 
   /// Der Wortlaut der öffentlichen Antwort. Wird den nächsten Formulierungen
@@ -143,10 +137,9 @@ model InstagramConfig {
   /// Gültigkeit (14 Tage) hält den Code auch nach der Meta-DM-Frist noch am
   /// Leben, was für Aktionen um den Black Friday oder Weihnachten reicht.
   ///
-  /// Die Ablauf-Erinnerung 12 h vor Schluss läuft nur bei 4-7 Tagen: bei
-  /// kürzerer Laufzeit greift schon der 48-h-Nachfass, bei längerer schliesst
-  /// sich Metas 7-Tage-DM-Fenster vor dem Ablauf. Der Wortlaut aller DMs
-  /// passt sich der Tageszahl automatisch an.
+  /// Empfohlen sind 7 Tage: kürzere Fristen lassen den Code oft ablaufen,
+  /// bevor jemand bestellt. Das Dashboard warnt bei weniger. Der Wortlaut der
+  /// DM nennt das tatsächliche Ablaufdatum des angelegten Gutscheins.
   gueltigTage Int @default(7)
 
   updatedAt DateTime @updatedAt
@@ -278,6 +271,56 @@ model InteraktionTeilnahme {
   @@unique([igScopedId, mediaId])
   @@index([status])
   @@index([igScopedId])
+}
+
+/// Schalter des Backflip-Ablaufs: wer "Backflip" unter ein Video kommentiert und
+/// uns das Video schickt, bekommt den Link zur Backflip-Warteliste.
+model BackflipConfig {
+  id String @id @default("default")
+
+  /// Ablauf ein- oder ausgeschaltet.
+  enabled Boolean @default(true)
+
+  updatedAt DateTime @updatedAt
+}
+
+/// Jede Person, die "Backflip" kommentiert hat und den Link zur Warteliste
+/// bekommen sollte.
+///
+/// Pro Person und Video gibt es genau eine Zeile; der Link geht pro Person nur
+/// einmal raus (das prüft der Code über den Status, siehe backflip.ts).
+model BackflipTeilnahme {
+  id String @id @default(cuid())
+
+  /// Instagram-scoped ID (IGSID) der Person.
+  igScopedId String
+
+  /// Das Video, unter dem die Person "Backflip" kommentiert hat.
+  mediaId String
+
+  /// Der Kommentar, auf den die private Antwort mit dem Link ging.
+  kommentarId String @unique
+
+  /// Erkannter Vorname.
+  name String?
+
+  /// Der Kommentar, der den Ablauf ausgelöst hat.
+  kommentar String?
+
+  /// "link_gesendet" | "fehler"
+  status String @default("neu")
+
+  /// Was schiefging.
+  hinweis String?
+
+  /// Wann der Link verschickt wurde.
+  linkGesendetAm DateTime?
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  @@unique([igScopedId, mediaId])
+  @@index([createdAt])
 }
 
 /// Ein Web-Push-Abonnement: die Adresse und die Schlüssel, die der Browser

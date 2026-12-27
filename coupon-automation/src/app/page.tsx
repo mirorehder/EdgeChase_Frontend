@@ -1,6 +1,9 @@
 import { prisma } from "@/lib/db";
 import { env } from "@/lib/env";
+import { spracheDesReels } from "@/lib/instagram/namen";
 import { EIGENES_KONTO_HINWEIS, istEffektivAktion } from "@/lib/instagram/verarbeitung";
+import { BACKFLIP_LINK } from "@/lib/instagram/backflip";
+import { BackflipSchalter } from "./BackflipSchalter";
 import { InteraktionSchalter } from "./InteraktionSchalter";
 import { PushEinrichten } from "./PushEinrichten";
 import { Schalter } from "./Schalter";
@@ -55,11 +58,9 @@ type KommentarZeile = {
   couponCode: string | null;
   dmGesendet: boolean;
   antwortGesendet: boolean;
-  nachgefasstAm: Date | null;
   codeEingeloestAm: Date | null;
   codeErneutGesendetAm: Date | null;
   codeGesendetAm: Date | null;
-  erinnerungGesendetAm: Date | null;
 };
 
 function KommentarListe({ eintraege }: { eintraege: KommentarZeile[] }) {
@@ -99,17 +100,11 @@ function KommentarListe({ eintraege }: { eintraege: KommentarZeile[] }) {
                 {zeile.couponCode ? (
                   <>
                     <code>{zeile.couponCode}</code>{" "}
-                    {zeile.dmGesendet && zeile.codeGesendetAm === null && (
-                      <span title="Wartet auf Opt-in-Antwort der Person">⏳</span>
+                    {zeile.codeGesendetAm === null && (
+                      <span title="Code noch nicht zugestellt - wird automatisch geschickt, sobald die Person uns eine Nachricht schreibt">⏳</span>
                     )}
                     {zeile.codeErneutGesendetAm && (
                       <span title="Code auf DM-Nachfrage erneut verschickt">📩</span>
-                    )}
-                    {zeile.nachgefasstAm && !zeile.codeEingeloestAm && (
-                      <span title="Nachfass-DM verschickt">🔔</span>
-                    )}
-                    {zeile.erinnerungGesendetAm && !zeile.codeEingeloestAm && (
-                      <span title="Ablauf-Erinnerung verschickt">⏰</span>
                     )}
                     {zeile.codeEingeloestAm && <span title="Eingelöst">✅</span>}
                   </>
@@ -138,11 +133,15 @@ export default async function StartSeite() {
     wartend,
     gesamtCodes,
     gesamtEingeloest,
-    gesamtNachgefasst,
     gesamtWiederversandt,
-    gesamtWartetAufOptin,
-    gesamtOptinBeantwortet,
+    gesamtNichtZugestellt,
+    gesamtZugestellt,
     interaktionTeilnahmen,
+    backflipCfg,
+    backflipTeilnahmen,
+    backflipGesendet,
+    backflipFehler,
+    backflipKommentare,
   ] = await Promise.all([
     prisma.instagramConfig.findUnique({ where: { id: "default" } }),
     prisma.interaktionConfig.findUnique({ where: { id: "default" } }),
@@ -158,10 +157,15 @@ export default async function StartSeite() {
     prisma.instagramComment.count({ where: { status: "empfangen" } }),
     prisma.instagramComment.count({ where: { couponCode: { not: null } } }),
     prisma.instagramComment.count({ where: { codeEingeloestAm: { not: null } } }),
-    prisma.instagramComment.count({ where: { nachgefasstAm: { not: null } } }),
     prisma.instagramComment.count({ where: { codeErneutGesendetAm: { not: null } } }),
+    // Nur Fälle, bei denen noch etwas passieren kann: älter als sieben Tage
+    // kann Instagram die Person ohnehin nicht mehr von sich aus erreichen.
     prisma.instagramComment.count({
-      where: { dmGesendet: true, codeGesendetAm: null, couponCode: { not: null } },
+      where: {
+        codeGesendetAm: null,
+        couponCode: { not: null },
+        createdAt: { gte: new Date(Date.now() - 7 * 24 * 60 * 60 * 1000) },
+      },
     }),
     prisma.instagramComment.count({ where: { codeGesendetAm: { not: null } } }),
     prisma.interaktionTeilnahme.findMany({
@@ -169,6 +173,13 @@ export default async function StartSeite() {
       take: 50,
       where: { status: { not: "uebersprungen" } },
     }),
+    prisma.backflipConfig.findUnique({ where: { id: "default" } }),
+    prisma.backflipTeilnahme.findMany({ orderBy: { createdAt: "desc" }, take: 50 }),
+    prisma.backflipTeilnahme.count({ where: { status: "link_gesendet" } }),
+    prisma.backflipTeilnahme.count({ where: { status: "fehler" } }),
+    // Alle Kommentare mit "Backflip" - ohne die Schreibweisen "back flip" und
+    // "back-flip", die der Ablauf zusätzlich erkennt; als Größenordnung genug.
+    prisma.instagramComment.count({ where: { text: { contains: "backflip", mode: "insensitive" } } }),
   ]);
 
   const verarbeitet = zeilen.filter((z) => z.status === "verarbeitet");
@@ -316,21 +327,17 @@ export default async function StartSeite() {
           <div className="label">Codes eingelöst</div>
         </div>
         <div className="stat-card">
-          <div className="value">{gesamtNachgefasst}</div>
-          <div className="label">Nachgefasst</div>
-        </div>
-        <div className="stat-card">
           <div className="value">{gesamtWiederversandt}</div>
           <div className="label">Code erneut geschickt</div>
         </div>
         <div className="stat-card">
           <div className="value">
-            {gesamtOptinBeantwortet}
-            {gesamtWartetAufOptin > 0 && (
-              <span className="ig-schwach"> ({gesamtWartetAufOptin} offen)</span>
+            {gesamtZugestellt}
+            {gesamtNichtZugestellt > 0 && (
+              <span className="ig-schwach"> ({gesamtNichtZugestellt} offen)</span>
             )}
           </div>
-          <div className="label">Opt-in beantwortet</div>
+          <div className="label">Code zugestellt</div>
         </div>
       </div>
 
@@ -358,7 +365,6 @@ export default async function StartSeite() {
               <th>Kommentare</th>
               <th>Codes</th>
               <th>DMs</th>
-              <th>Nachgefasst</th>
               <th>Eingelöst</th>
               <th>Übersprungen</th>
             </tr>
@@ -372,7 +378,6 @@ export default async function StartSeite() {
                   <td>{eintraege.length}</td>
                   <td>{eintraege.filter((z) => z.couponCode).length}</td>
                   <td>{eintraege.filter((z) => z.dmGesendet).length}</td>
-                  <td>{eintraege.filter((z) => z.nachgefasstAm).length}</td>
                   <td>{eintraege.filter((z) => z.codeEingeloestAm).length}</td>
                   <td className="ig-schwach">
                     {eintraege.filter((z) => z.status === "uebersprungen").length}
@@ -396,7 +401,7 @@ export default async function StartSeite() {
             .map(({ media, eintraege }) => (
               <div className="ig-reel" key={media.id}>
                 <div className="ig-reel-kopf">
-                  <span className="tag">{media.sprache.toUpperCase()}</span>
+                  <span className="tag">{spracheDesReels(media).toUpperCase()}</span>
                   {media.permalink ? (
                     <a href={media.permalink} target="_blank" rel="noreferrer">
                       Reel öffnen ↗
@@ -435,7 +440,7 @@ export default async function StartSeite() {
             {andereMedien.map((media) => (
               <div className="ig-reel" key={media.id}>
                 <div className="ig-reel-kopf">
-                  <span className="tag">{media.sprache.toUpperCase()}</span>
+                  <span className="tag">{spracheDesReels(media).toUpperCase()}</span>
                   {media.permalink ? (
                     <a href={media.permalink} target="_blank" rel="noreferrer">
                       Reel öffnen ↗
@@ -522,6 +527,52 @@ export default async function StartSeite() {
                 </td>
                 <td>{t.code ? <code>{t.code}</code> : "—"}</td>
                 <td>{t.codeEingeloestAm ? "✅ " + zeitLesbar(t.codeEingeloestAm) : "—"}</td>
+                <td className="ig-schwach">{t.hinweis?.slice(0, 80) ?? "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+
+      <h2 className="abschnitt-titel">Backflip-Warteliste</h2>
+      <p className="subtitle">
+        Wer „Backflip“ unter ein Video kommentiert, bekommt den Link zur Warteliste per DM:{" "}
+        <a href={BACKFLIP_LINK} target="_blank" rel="noreferrer">
+          {BACKFLIP_LINK}
+        </a>
+      </p>
+
+      <BackflipSchalter start={backflipCfg?.enabled ?? true} />
+
+      <p className="ig-schwach">
+        {backflipGesendet} Links verschickt · {backflipFehler} Fehler · {backflipKommentare}{" "}
+        Kommentare mit „Backflip“ insgesamt
+      </p>
+
+      {backflipTeilnahmen.length === 0 ? (
+        <p className="empty-state">Noch niemand hat den Link zur Warteliste bekommen.</p>
+      ) : (
+        <table className="ig-tabelle">
+          <thead>
+            <tr>
+              <th>Zeit</th>
+              <th>Name</th>
+              <th>Kommentar</th>
+              <th>Status</th>
+              <th>Hinweis</th>
+            </tr>
+          </thead>
+          <tbody>
+            {backflipTeilnahmen.map((t) => (
+              <tr key={t.id} className={t.status === "fehler" ? "ig-zeile-fehler" : ""}>
+                <td className="ig-schwach">{zeitLesbar(t.createdAt)}</td>
+                <td>{t.name ?? <span className="ig-schwach">{t.igScopedId.slice(0, 10)}…</span>}</td>
+                <td className="ig-schwach">{t.kommentar?.slice(0, 60) ?? "—"}</td>
+                <td>
+                  <span className={t.status === "link_gesendet" ? "ig-status-ok" : "ig-status-fehler"}>
+                    {t.status === "link_gesendet" ? "Link gesendet" : t.status}
+                  </span>
+                </td>
                 <td className="ig-schwach">{t.hinweis?.slice(0, 80) ?? "—"}</td>
               </tr>
             ))}

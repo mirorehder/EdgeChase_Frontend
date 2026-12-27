@@ -2,9 +2,10 @@ import { prisma } from "../db";
 import { env } from "../env";
 import { sendePush } from "../push";
 import { erstelleGutschein } from "../wix/coupons";
-import { formuliereAntwort, formuliereOptin } from "./antwort";
+import { formuliereAntwort, formuliereDm } from "./antwort";
+import { istBackflipKommentar, verarbeiteBackflipKommentar } from "./backflip";
 import { antworteAufKommentar, ladeMedia, sendePrivateAntwort, type WebhookKommentar } from "./graph";
-import { leseNameAusHandle, leseNameAusText, spracheAusCaption } from "./namen";
+import { leseNameAusHandle, leseNameAusText, spracheAusCaption, spracheDesReels } from "./namen";
 import { istEchterName } from "./namenspruefung";
 
 /**
@@ -209,6 +210,8 @@ type Abschluss = {
   couponCode?: string;
   couponId?: string;
   dmGesendet?: boolean;
+  /** Zeitpunkt, an dem der Code der Person zugestellt wurde (= erste Nachricht ging durch). */
+  codeGesendetAm?: Date;
   antwortGesendet?: boolean;
   antwortText?: string;
 };
@@ -233,6 +236,12 @@ async function fuehreAus(zeile: {
   // auf den Code "OK" - "ok" sieht für die Namensprüfung aus wie ein Name.
   if (zeile.parentId) {
     return { status: "uebersprungen", hinweis: "Antwort innerhalb eines Threads." };
+  }
+
+  // "Backflip" gehört zur Warteliste (backflip.ts), nicht zum Namens-Automaten:
+  // die Person bekommt den Link, und aus dem Wort wird kein Gutschein "BACKFLIP".
+  if (istBackflipKommentar(zeile.text)) {
+    return verarbeiteBackflipKommentar(zeile);
   }
 
   const media = await medienInfo(zeile.mediaId);
@@ -309,21 +318,26 @@ async function fuehreAus(zeile: {
   // Vorgang nicht mehr abbrechen: ohne öffentliche Antwort stünde die Person
   // ganz ohne Rückmeldung da, obwohl ihr Code längst bereitliegt.
   //
-  // Zwei-Stufen-DM: die Erst-DM fragt nur nach einer Ja-Antwort. Sobald die
-  // Person zurückschreibt, öffnet sich Metas 24-Stunden-Fenster - dann geht
-  // in wiedersendung.ts die zweite DM mit dem tatsächlichen Code raus. Grund:
-  // DMs von Business-Accounts an Nicht-Follower landen in den Anfragen ohne
-  // Push-Benachrichtigung; ein aktiver Reply verschiebt die Konversation ins
-  // Hauptpostfach und macht spätere Nachrichten sichtbar.
+  // Eine einzige Nachricht, mit dem Code gleich drin: keine Folge-Bedingung,
+  // kein "antworte mit JA". Instagram erlaubt pro Kommentar genau eine private
+  // Antwort - was die Person damit nicht sofort mitnimmt, bekommt sie nie
+  // wieder von selbst. Der Code steht deshalb ganz vorne im Text und ist schon
+  // in der Vorschau der Nachrichtenanfrage zu lesen.
   let dmGesendet = false;
+  let codeGesendetAm: Date | undefined;
   let dmFehler: string | undefined;
+
+  // Eine Sprache je Reel für alles, was hier rausgeht: öffentliche Antwort und
+  // DM. Sie folgt der Caption, also dem Video (deutscher Hook -> deutsch).
+  const sprache = spracheDesReels(media);
 
   try {
     await sendePrivateAntwort(
       zeile.id,
-      formuliereOptin(name, rabatt, media.sprache === "de" ? "de" : "en"),
+      formuliereDm(name, gutschein.code, rabatt, sprache, gutschein.ablauf),
     );
     dmGesendet = true;
+    codeGesendetAm = new Date();
   } catch (fehler) {
     dmFehler = fehler instanceof Error ? fehler.message : String(fehler);
   }
@@ -337,7 +351,7 @@ async function fuehreAus(zeile: {
 
   const antwortText = await formuliereAntwort({
     name,
-    sprache: media.sprache === "de" ? "de" : "en",
+    sprache,
     zuletzt: frühere.map((z) => z.antwortText!).filter(Boolean),
     dmGelungen: dmGesendet,
   });
@@ -368,6 +382,7 @@ async function fuehreAus(zeile: {
     couponCode: gutschein.code,
     couponId: gutschein.id,
     dmGesendet,
+    codeGesendetAm,
     antwortGesendet,
     antwortText: antwortGesendet ? antwortText : undefined,
   };
@@ -423,6 +438,7 @@ export async function verarbeiteOffene(hoechstens = 10): Promise<Abschluss[]> {
         couponCode: abschluss.couponCode ?? null,
         couponId: abschluss.couponId ?? null,
         dmGesendet: abschluss.dmGesendet ?? false,
+        codeGesendetAm: abschluss.codeGesendetAm ?? null,
         antwortGesendet: abschluss.antwortGesendet ?? false,
         antwortText: abschluss.antwortText ?? null,
       },

@@ -22,71 +22,58 @@ const MODELL = "gemini-3.1-flash-lite";
 const MAX_ZEICHEN = 220;
 
 /**
- * Gültigkeitsphrase in der jeweiligen Sprache. 1 Tag/7 Tage bekommen eine
- * geläufige Wendung ("einen Tag lang" / "eine Woche"), sonst wird die
- * Zahl selbst genannt. Sichergestellt: keine grammatikalisch schiefen
- * Formulierungen wie "1 Tage".
+ * Ablaufzeitpunkt für Menschen, in Schweizer Zeit ("Sa, 26.12., 14:30 Uhr").
+ *
+ * Der Server läuft in UTC; ohne feste Zeitzone stünde bei Abläufen am Abend
+ * ein falscher Tag in der Nachricht. Die Uhrzeit gehört dazu, weil der Code auf
+ * die Minute genau abläuft - "bis Samstag" wäre am Samstagnachmittag gelogen.
  */
-function gueltigkeitsPhrase(tage: number, sprache: "de" | "en"): string {
+export function formatiereAblauf(ablauf: Date, sprache: "de" | "en"): string {
+  const teile = new Intl.DateTimeFormat(sprache === "de" ? "de-CH" : "en-GB", {
+    timeZone: "Europe/Zurich",
+    weekday: "short",
+    day: "2-digit",
+    month: sprache === "de" ? "2-digit" : "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    hourCycle: "h23",
+  }).formatToParts(ablauf);
+  const wert = (art: string) => teile.find((t) => t.type === art)?.value ?? "";
+  const wochentag = wert("weekday").replace(/\.$/, "");
+  const zeit = `${wert("hour")}:${wert("minute")}`;
+
   if (sprache === "de") {
-    if (tage === 1) return "einen Tag lang";
-    if (tage === 7) return "eine Woche lang";
-    return `${tage} Tage lang`;
+    return `${wochentag}, ${wert("day")}.${wert("month")}., ${zeit} Uhr`;
   }
-  if (tage === 1) return "valid for one day";
-  if (tage === 7) return "valid for one week";
-  return `valid for ${tage} days`;
+  return `${wochentag}, ${Number(wert("day"))} ${wert("month")}, ${zeit}`;
 }
 
+/**
+ * Die einzige Nachricht, die an die Person geht: der Code steht ganz vorne.
+ *
+ * Instagram zeigt von einer Nachricht aus Nachrichtenanfragen nur die ersten
+ * Zeichen als Vorschau. Steht dort schon der Code samt Rabatt, reicht ein
+ * Blick - ohne die Anfrage zu öffnen, ohne Folgen, ohne "JA" zurückzuschreiben.
+ * Der Ablauf kommt aus dem tatsächlich angelegten Gutschein, nicht aus einer
+ * Rechnung, damit die Nachricht nie etwas anderes verspricht als Wix einhält.
+ */
 export function formuliereDm(
   name: string,
   code: string,
   prozent: number,
   sprache: "de" | "en" = "en",
-  gueltigTage = 7,
+  gueltigBis: Date,
 ): string {
-  const phrase = gueltigkeitsPhrase(gueltigTage, sprache);
+  const bis = formatiereAblauf(gueltigBis, sprache);
   if (sprache === "de") {
     return (
-      `Hey ${name}! Hier ist dein Code: ${code}. ` +
-      `Gilt für ${prozent}% Rabatt beim Checkout auf edgechase.com, ${phrase}. ` +
-      `Viel Spass beim Stöbern! 🛒`
+      `Dein Code: ${code} – ${prozent}% Rabatt auf deinen ganzen Einkauf bei edgechase.com 🛒 ` +
+      `Gültig bis ${bis}. Einfach beim Checkout eingeben. Viel Spass, ${name}!`
     );
   }
   return (
-    `Hey ${name}! Here's your code: ${code}. ` +
-    `It's good for ${prozent}% off at checkout on edgechase.com, ${phrase}. ` +
-    `Happy shopping! 🛒`
-  );
-}
-
-/**
- * Opt-in-DM als Erst-Kontakt: fragt nach einer kurzen Bestätigung, bevor der
- * eigentliche Code kommt. Zwei Gründe:
- *
- * 1. Instagram legt DMs von Business-Accounts an Nicht-Follower in die
- *    Nachrichtenanfragen - ohne Push-Benachrichtigung. Der Code darin geht
- *    oft unter. Fragen wir stattdessen nach einer Ja-Antwort, wird beim
- *    Antworten die Konversation in die Haupt-Inbox verschoben und ein
- *    24-Stunden-Fenster geöffnet, in dem wir freizügig antworten dürfen.
- * 2. Wer aktiv "JA" schreibt, hat echtes Interesse - die tatsächliche
- *    Einlösungsquote steigt entsprechend, weil wir weniger Impulskommentare
- *    beliefern, sondern gezielt Kaufinteressierte.
- */
-export function formuliereOptin(
-  name: string,
-  prozent: number,
-  sprache: "de" | "en" = "en",
-): string {
-  if (sprache === "de") {
-    return (
-      `Hey ${name}! 👋 Folge uns zuerst auf Instagram – dann antworte hier kurz mit JA ` +
-      `und dein ${prozent}%-Code ist sofort unterwegs 🎁`
-    );
-  }
-  return (
-    `Hey ${name}! 👋 Follow us on Instagram first – then reply YES here ` +
-    `and your ${prozent}% code is on its way 🎁`
+    `Your code: ${code} – ${prozent}% off your whole order at edgechase.com 🛒 ` +
+    `Valid until ${bis}. Just enter it at checkout. Enjoy, ${name}!`
   );
 }
 

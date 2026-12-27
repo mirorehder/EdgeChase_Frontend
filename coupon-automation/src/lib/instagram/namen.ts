@@ -123,19 +123,69 @@ export function istAktionsReel(caption: string): boolean {
 }
 
 /**
- * Sprache der Bildunterschrift - danach richtet sich die öffentliche Antwort.
+ * Eindeutig deutsche und eindeutig englische Wörter. Bewusst ohne Wörter, die
+ * in beiden Sprachen vorkommen ("name", "code", "link", "bio", "shop") - sie
+ * würden die Entscheidung nur verwässern.
+ */
+const DEUTSCHE_MUSTER = [
+  /\bdeinen?\b/, /\bdeine[mnrs]?\b/, /\bihr(en|em|er|e)?\b/, /\beuch\b/, /\bdir\b/, /\bdich\b/,
+  /\bwir\b/, /\buns\b/, /\bich\b/, /\bmir\b/, /\bmich\b/, /\bdu\b/,
+  /\bund\b/, /\boder\b/, /\baber\b/, /\bnicht\b/, /\bkein\w*\b/, /\bnur\b/, /\bauch\b/,
+  /\bmit\b/, /\bf(ü|ue)r\b/, /\beinen?\b/, /\beine[mnrs]?\b/,
+  /\bder\b/, /\bdie\b/, /\bdas\b/, /\bdem\b/, /\bist\b/, /\bsind\b/, /\bwird\b/,
+  /\bhier\b/, /\bjetzt\b/, /\bwer\b/, /\bwo\b/, /\bwenn\b/, /\bnoch\b/,
+  /\bals\b/, /\bn(ä|ae)chste[nrsm]?\b/, /\bheute\b/, /\bmorgen\b/,
+  /\bbekomm\w*\b/, /\bschick\w*\b/, /\bschreib\w*\b/, /\bkommentier\w*\b/,
+  /\bfolg\w*\b/, /\bmarkier\w*\b/, /\bteil\w*\b/, /\bnamen\b/,
+  /\brabatt\w*\b/, /\bgutschein\w*\b/, /\bkollektion\b/, /\bkleine\w*\b/, /\bmarke\b/,
+  /\bgratis\b/, /\bkostenlos\b/, /\bpers(ö|oe)nlich\w*\b/,
+  /[äöüß]/,
+];
+
+const ENGLISCHE_MUSTER = [
+  /\bthe\b/, /\byou(r|rs|'re)?\b/, /\band\b/, /\bfor\b/, /\bwith\b/, /\bdrop\b/,
+  /\bdiscount\b/, /\bcomment\b/, /\bfollow\b/, /\bsend\b/, /\bget\b/, /\bfree\b/,
+  /\bfirst\b/, /\bthis\b/, /\bthat\b/, /\bare\b/, /\boff\b/, /\bnew\b/, /\bif\b/,
+  /\bwant\b/, /\bsome\b/, /\bcustom\b/, /\buntil\b/, /\bhow\b/, /\bsave\b/, /\bmoney\b/,
+  /\bto\b/, /\bof\b/, /\bit\b/, /\bmy\b/, /\bour\b/, /\bwe\b/, /\bcollection\b/,
+  /\bwhere\b/, /\bnext\b/, /\bshare\b/, /\btag\b/, /\bwin\b/, /\bcode\s+(is|will)\b/,
+];
+
+/**
+ * Sprache der Bildunterschrift - danach richtet sich alles, was der Automat zu
+ * diesem Reel schreibt (öffentliche Antwort, DMs, Nachfassen).
  *
- * Reicht für die Unterscheidung, um die es hier geht: die Captions sind
- * entweder klar deutsch oder klar englisch. Im Zweifel Englisch, weil das die
- * ursprüngliche Vorgabe war.
+ * Der Generator schreibt die Caption einer Sprachsparte in der Sprache des
+ * Videos: das Video mit englischem Hook-Text bekommt eine englische Caption, das
+ * mit deutschem Hook-Text eine deutsche. Die Caption ist hier also das Signal
+ * für die Sprache des Videos.
+ *
+ * Hashtags, @-Namen und Links zählen nicht: "#Streetwear #OOTD" steht auch unter
+ * deutschen Captions. Gewinnt keine Sprache klar (leere oder reine Emoji-Caption),
+ * bleibt es bei Englisch, wie es ursprünglich vorgegeben war.
  */
 export function spracheAusCaption(caption: string): "de" | "en" {
-  const text = caption.toLowerCase();
+  const text = caption
+    .toLowerCase()
+    .replace(/https?:\/\/\S+/g, " ")
+    .replace(/[#@][\p{L}\p{N}_.]+/gu, " ");
 
-  const deutsch = [
-    /\bdeinen?\b/, /\bdir\b/, /\bwir\b/, /\buns\b/, /\bschicken\b/, /\bkommentier\w*\b/,
-    /\brabatt\w*\b/, /\bgutschein\w*\b/, /\bnamen\b/, /\bmit\b/, /\beinen\b/, /[äöüß]/,
-  ].filter((muster) => muster.test(text)).length;
+  const deutsch = DEUTSCHE_MUSTER.filter((muster) => muster.test(text)).length;
+  const englisch = ENGLISCHE_MUSTER.filter((muster) => muster.test(text)).length;
 
-  return deutsch >= 2 ? "de" : "en";
+  return deutsch > englisch ? "de" : "en";
+}
+
+/**
+ * Die Sprache eines Reels aus seinem Datensatz: die Caption entscheidet, der
+ * gespeicherte Wert gilt nur, solange keine Caption da ist. So wirkt eine
+ * verbesserte Erkennung sofort auch auf bereits gespeicherte Reels, und ein
+ * einmal falsch gespeicherter Wert bleibt nicht stehen.
+ */
+export function spracheDesReels(
+  media: { caption?: string | null; sprache?: string | null } | null | undefined,
+): "de" | "en" {
+  const caption = media?.caption?.trim();
+  if (caption) return spracheAusCaption(caption);
+  return media?.sprache === "de" ? "de" : "en";
 }

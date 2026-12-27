@@ -10,6 +10,9 @@ import { useState } from "react";
  * Abruf würde nur ein Flackern erzeugen, bei dem der Schalter kurz falsch
  * steht.
  */
+/** Darunter läuft ein Code ab, bevor die meisten ihn einlösen. */
+const EMPFOHLENE_TAGE = 7;
+
 export function Schalter({
   start,
   wartend,
@@ -161,6 +164,13 @@ export function Schalter({
             {tageBusy ? "…" : "Speichern"}
           </button>
         </div>
+        {tageGespeichert < EMPFOHLENE_TAGE && (
+          <div className="error-text">
+            Achtung: Gespeichert sind nur {tageGespeichert}{" "}
+            {tageGespeichert === 1 ? "Tag" : "Tage"} Gültigkeit. Ein Code, der nach so kurzer Zeit
+            abläuft, wird kaum eingelöst - empfohlen sind {EMPFOHLENE_TAGE} Tage.
+          </div>
+        )}
       </div>
 
       <button className="ig-knopf" onClick={umlegen} disabled={busy}>

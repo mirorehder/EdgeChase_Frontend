@@ -170,7 +170,7 @@ export async function GET(request: NextRequest) {
             name.toUpperCase(),
             await holeAktivenRabatt(),
             sprache,
-            await holeAktiveGueltigTage(),
+            new Date(Date.now() + (await holeAktiveGueltigTage()) * 24 * 60 * 60 * 1000),
           ),
           antworten,
         });
