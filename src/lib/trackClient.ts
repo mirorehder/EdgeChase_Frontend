@@ -19,6 +19,7 @@ export type Track =
   | "clothing"
   | "coaching"
   | "serie"
+  | "backflip"
   | "interaktion"
   | "promo_de"
   | "interaktion_de";
@@ -149,6 +150,24 @@ export const TRACK_LISTE: readonly TrackBeschreibung[] = [
     kurz: "Coaching",
     label: "Coaching Videos",
     untertitel: "Videos, die Coaching-Anfragen bringen",
+    bewertung: "krassheit",
+    nachKonzept: true,
+    referenzUpload: false,
+    eigeneCaption: true,
+    zaehler: false,
+    sofortPosten: false,
+  },
+  {
+    // Videos, die zur Backflip-Warteliste aufrufen: "Kommentiere Backflip, und
+    // wir schicken dir die Warteliste". Den Ablauf dahinter (Kommentar erkennen,
+    // Link per DM schicken) betreibt der Gutschein-Automat - er reagiert auf das
+    // Wort "Backflip" unter jedem Video, ein Reel muss dort nicht angemeldet
+    // werden. Eigene Clip-Bibliothek ("Backflip Footage" in Drive), Texte und
+    // Regie schreibt der Nutzer als Konzept.
+    key: "backflip",
+    kurz: "Backflip",
+    label: "Backflip Warteliste",
+    untertitel: "Videos, die zur Backflip-Warteliste aufrufen",
     bewertung: "krassheit",
     nachKonzept: true,
     referenzUpload: false,
