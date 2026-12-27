@@ -28,6 +28,24 @@ export function istBackflipKommentar(text: string | null | undefined): boolean {
   return /\bback[\s-]?flips?\b/i.test(text ?? "");
 }
 
+/**
+ * Testkonten: sie bekommen den Link bei JEDEM "Backflip"-Kommentar neu, damit
+ * sich der Ablauf beliebig oft ausprobieren lässt. Vorgabe: das Konto
+ * "docmeiro". Überschreibbar mit BACKFLIP_TESTKONTEN (Handles, durch Komma
+ * getrennt, ohne @; leer = keine Ausnahme).
+ */
+export function testKonten(): string[] {
+  const roh = process.env.BACKFLIP_TESTKONTEN ?? "docmeiro";
+  return roh
+    .split(",")
+    .map((h) => h.trim().replace(/^@/, "").toLowerCase())
+    .filter(Boolean);
+}
+
+export function istTestkonto(handle: string | null | undefined): boolean {
+  return !!handle && testKonten().includes(handle.trim().replace(/^@/, "").toLowerCase());
+}
+
 /** Die DM: kurz und knapp. */
 export function formuliereBackflipDm(name: string | null, link: string = BACKFLIP_LINK): string {
   const anrede = name ? `Hey ${name}!` : "Hey!";
@@ -95,10 +113,13 @@ export async function verarbeiteBackflipKommentar(zeile: {
     return { status: "uebersprungen", hinweis: "Backflip: Absender nicht erkennbar." };
   }
 
-  const bereitsVersorgt = await prisma.backflipTeilnahme.findFirst({
-    where: { igScopedId: zeile.authorId, status: "link_gesendet" },
-    select: { id: true },
-  });
+  // Testkonten (z.B. docmeiro) dürfen den Link immer wieder bekommen.
+  const bereitsVersorgt = istTestkonto(zeile.authorUsername)
+    ? null
+    : await prisma.backflipTeilnahme.findFirst({
+        where: { igScopedId: zeile.authorId, status: "link_gesendet" },
+        select: { id: true },
+      });
   if (bereitsVersorgt) {
     return { status: "uebersprungen", hinweis: "Backflip: Person hat den Link schon bekommen." };
   }
