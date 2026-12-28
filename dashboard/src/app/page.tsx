@@ -111,6 +111,11 @@ export default async function Seite() {
               <p key={k.konto} className="warn">
                 {KONTO_NAME[k.konto]}: Instagram meldet einen Fehler: {k.fehler}
               </p>
+            ) : k.insightsFehler ? (
+              <p key={k.konto} className="warn">
+                {KONTO_NAME[k.konto]}: Aufrufe nicht lesbar, Instagram meldet: {k.insightsFehler}. Likes und Kommentare
+                funktionieren. Meist fehlt dem Token die Berechtigung <code>instagram_manage_insights</code>.
+              </p>
             ) : null,
           )}
           <div className="tabelle">
@@ -141,9 +146,9 @@ export default async function Seite() {
                         </td>
                         <td>{KONTO_NAME[kontoFuerSparte(s.key)]}</td>
                         <td className="zahl">{z.videos30}</td>
-                        <td className="zahl">{z.ausgelesen ? zahl(z.views7) : "—"}</td>
-                        <td className="zahl">{z.ausgelesen ? zahl(z.views30) : "—"}</td>
-                        <td className="zahl">{z.ausgelesen ? zahl(Math.round(z.views30 / z.ausgelesen)) : "—"}</td>
+                        <td className="zahl">{z.mitAufrufen ? zahl(z.views7) : "—"}</td>
+                        <td className="zahl">{z.mitAufrufen ? zahl(z.views30) : "—"}</td>
+                        <td className="zahl">{z.mitAufrufen ? zahl(Math.round(z.views30 / z.mitAufrufen)) : "—"}</td>
                         <td className="zahl">{z.ausgelesen ? zahl(z.likes30) : "—"}</td>
                         <td className="zahl">{z.ausgelesen ? zahl(z.kommentare30) : "—"}</td>
                         <td className="text">
@@ -171,7 +176,7 @@ export default async function Seite() {
           <p className="klein">
             Zahlen direkt von Instagram, 30 Minuten zwischengespeichert. „—“ heißt: keine Zahlen auslesbar (zum Beispiel
             Trial-Reels, die noch nicht öffentlich sind, oder fehlender Zugang). Ø pro Video rechnet nur die Videos mit
-            auslesbaren Zahlen.
+            auslesbaren Aufrufen.
           </p>
 
           <h2>Fehler und Hänger</h2>
