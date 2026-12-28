@@ -1,0 +1,30 @@
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: #0e1014;
+  color: #e6e8ec;
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+main { max-width: 1280px; margin: 0 auto; padding: 24px 16px 64px; }
+h1 { margin: 0 0 4px; font-size: 24px; }
+h2 { margin: 32px 0 8px; font-size: 17px; }
+code { background: #1c2028; padding: 1px 5px; border-radius: 4px; }
+.klein { color: #8a909c; font-size: 12px; }
+.warn { background: #3a2a12; border: 1px solid #7a5418; padding: 10px 12px; border-radius: 6px; }
+.tabelle { overflow-x: auto; border: 1px solid #232832; border-radius: 8px; }
+table { width: 100%; border-collapse: collapse; }
+th, td { padding: 7px 10px; text-align: left; border-bottom: 1px solid #1c2028; white-space: nowrap; }
+th { color: #8a909c; font-weight: 500; font-size: 12px; background: #12151b; }
+tr:last-child td { border-bottom: 0; }
+td.text { white-space: normal; max-width: 520px; }
+td.zahl { text-align: right; font-variant-numeric: tabular-nums; }
+.ampel { font-size: 18px; width: 24px; }
+.ampel.gruen { color: #3ecf6e; }
+.ampel.gelb { color: #f2b930; }
+.ampel.rot { color: #ef5350; }
+.ampel.grau { color: #4a505c; }
+.an { color: #3ecf6e; font-weight: 600; }
+.aus { color: #6b7280; }
+.matrix td.treffer { color: #3ecf6e; font-weight: 600; }
+.matrix td.leer { color: #3a404c; }
