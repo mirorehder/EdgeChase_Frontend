@@ -1,4 +1,6 @@
+import { berechneKennzahlen } from "@/lib/aggregat";
 import { ladeUebersicht, type Ampel } from "@/lib/daten";
+import { KONTO_NAME, kontoFuerSparte } from "@/lib/instagram";
 
 export const dynamic = "force-dynamic";
 
@@ -32,6 +34,9 @@ const AMPEL: Record<Ampel, string> = { gruen: "●", gelb: "●", rot: "●", gr
 
 export default async function Seite() {
   const u = await ladeUebersicht();
+  const kz = u.verbunden && !u.fehlermeldung ? await berechneKennzahlen(u.posts30) : null;
+  const zahl = (n: number | null | undefined) =>
+    n === null || n === undefined ? "—" : new Intl.NumberFormat("de-CH").format(n);
 
   return (
     <main>
@@ -93,6 +98,80 @@ export default async function Seite() {
           <p className="klein">
             „Heute“ zählt die letzten 24 Stunden. Promo und Promo Deutsch laufen über eine eigene Tageslauf-Einstellung,
             alle anderen über den Sparten-Zeitplan. Rot = fehlgeschlagene oder hängende Videos in den letzten 3 Tagen.
+          </p>
+
+          <h2>Aufrufe pro Sparte (Instagram)</h2>
+          {kz?.konten.map((k) =>
+            !k.tokenVorhanden ? (
+              <p key={k.konto} className="warn">
+                {KONTO_NAME[k.konto]}: kein Zugang hinterlegt. Im Vercel-Projekt die Variable{" "}
+                <code>{k.konto === "edgechase" ? "IG_TOKEN_EDGECHASE" : "IG_TOKEN_DOCMEIRO"}</code> setzen.
+              </p>
+            ) : k.fehler ? (
+              <p key={k.konto} className="warn">
+                {KONTO_NAME[k.konto]}: Instagram meldet einen Fehler: {k.fehler}
+              </p>
+            ) : null,
+          )}
+          <div className="tabelle">
+            <table>
+              <thead>
+                <tr>
+                  <th>Sparte</th>
+                  <th>Konto</th>
+                  <th>Videos (30 T.)</th>
+                  <th>Aufrufe 7 T.</th>
+                  <th>Aufrufe 30 T.</th>
+                  <th>Ø pro Video</th>
+                  <th>Likes</th>
+                  <th>Kommentare</th>
+                  <th>Bestes Video</th>
+                </tr>
+              </thead>
+              <tbody>
+                {u.sparten
+                  .filter((s) => kz?.proSparte.has(s.key))
+                  .map((s) => {
+                    const z = kz!.proSparte.get(s.key)!;
+                    const beste = z.top[0];
+                    return (
+                      <tr key={s.key}>
+                        <td>
+                          <strong>{s.name}</strong>
+                        </td>
+                        <td>{KONTO_NAME[kontoFuerSparte(s.key)]}</td>
+                        <td className="zahl">{z.videos30}</td>
+                        <td className="zahl">{z.ausgelesen ? zahl(z.views7) : "—"}</td>
+                        <td className="zahl">{z.ausgelesen ? zahl(z.views30) : "—"}</td>
+                        <td className="zahl">{z.ausgelesen ? zahl(Math.round(z.views30 / z.ausgelesen)) : "—"}</td>
+                        <td className="zahl">{z.ausgelesen ? zahl(z.likes30) : "—"}</td>
+                        <td className="zahl">{z.ausgelesen ? zahl(z.kommentare30) : "—"}</td>
+                        <td className="text">
+                          {beste ? (
+                            <>
+                              {beste.permalink ? (
+                                <a href={beste.permalink} target="_blank" rel="noreferrer">
+                                  {zahl(beste.views)} Aufrufe
+                                </a>
+                              ) : (
+                                `${zahl(beste.views)} Aufrufe`
+                              )}{" "}
+                              <span className="klein">{beste.titel.slice(0, 50)}</span>
+                            </>
+                          ) : (
+                            "—"
+                          )}
+                        </td>
+                      </tr>
+                    );
+                  })}
+              </tbody>
+            </table>
+          </div>
+          <p className="klein">
+            Zahlen direkt von Instagram, 30 Minuten zwischengespeichert. „—“ heißt: keine Zahlen auslesbar (zum Beispiel
+            Trial-Reels, die noch nicht öffentlich sind, oder fehlender Zugang). Ø pro Video rechnet nur die Videos mit
+            auslesbaren Zahlen.
           </p>
 
           <h2>Fehler und Hänger</h2>
@@ -157,9 +236,9 @@ export default async function Seite() {
                   <th>Zeit</th>
                   <th>Sparte</th>
                   <th>Video</th>
+                  <th>Aufrufe</th>
                   <th>Sound</th>
                   <th>Auslöser</th>
-                  <th>Instagram-ID</th>
                 </tr>
               </thead>
               <tbody>
@@ -168,9 +247,17 @@ export default async function Seite() {
                     <td>{zeit(p.postedAt)}</td>
                     <td>{p.track}</td>
                     <td className="text">{p.titel}</td>
+                    <td className="zahl">
+                      {p.mediaId && kz?.proPost.get(p.mediaId)?.permalink ? (
+                        <a href={kz.proPost.get(p.mediaId)!.permalink!} target="_blank" rel="noreferrer">
+                          {zahl(kz.proPost.get(p.mediaId)?.views)}
+                        </a>
+                      ) : (
+                        zahl(p.mediaId ? kz?.proPost.get(p.mediaId)?.views : null)
+                      )}
+                    </td>
                     <td className="text">{p.sound ?? "—"}</td>
                     <td>{p.origin}</td>
-                    <td className="klein">{p.mediaId ?? "—"}</td>
                   </tr>
                 ))}
               </tbody>
@@ -179,8 +266,7 @@ export default async function Seite() {
 
           <h2>Noch nicht angebunden</h2>
           <ul className="klein">
-            <li>Aufrufe, Likes und Kommentare pro Sparte (Instagram-Abruf, Stufe 2)</li>
-            <li>Overground (eigene Datenbank)</li>
+                        <li>Overground (eigene Datenbank)</li>
             <li>Gutschein-Automat: Kommentar-Fehler und Backflip-Warteliste (eigene Datenbank)</li>
           </ul>
         </>

@@ -54,8 +54,12 @@ export type Tagesmatrix = {
   zeilen: { key: string; name: string; werte: number[] }[];
 };
 
+export type PostMitId = { track: string; mediaId: string; postedAt: Date; titel: string };
+
 export type Uebersicht = {
   verbunden: boolean;
+  /** Alle Posts der letzten 30 Tage mit Instagram-ID (für die Kennzahlen). */
+  posts30: PostMitId[];
   fehlermeldung: string | null;
   sparten: Spartenzeile[];
   posts: Post[];
@@ -107,6 +111,7 @@ function ampelFuer(z: {
 export async function ladeUebersicht(): Promise<Uebersicht> {
   const leer: Uebersicht = {
     verbunden: istVerbunden("content"),
+    posts30: [],
     fehlermeldung: null,
     sparten: [],
     posts: [],
@@ -116,7 +121,7 @@ export async function ladeUebersicht(): Promise<Uebersicht> {
   if (!leer.verbunden) return leer;
 
   try {
-    const [zaehl, plan, direkt, daily, posts, activity, kaputt, matrixRows] = await Promise.all([
+    const [zaehl, plan, direkt, daily, posts, activity, kaputt, matrixRows, mit30] = await Promise.all([
       lese<ZaehlRow>(
         "content",
         `SELECT track,
@@ -177,7 +182,21 @@ export async function ladeUebersicht(): Promise<Uebersicht> {
          WHERE "postedAt" >= now() - interval '14 days'
          GROUP BY 1, 2`,
       ),
+      lese<{ track: string; id: string; postedAt: Date; hookText: string; fileTitle: string | null }>(
+        "content",
+        `SELECT track, "postedMediaId" AS id, "postedAt", "hookText", "fileTitle"
+         FROM "PromoVideo"
+         WHERE "postedAt" >= now() - interval '30 days' AND "postedMediaId" IS NOT NULL
+         ORDER BY "postedAt" DESC`,
+      ),
     ]);
+
+    leer.posts30 = mit30.map((p) => ({
+      track: p.track,
+      mediaId: p.id,
+      postedAt: p.postedAt,
+      titel: (p.fileTitle || p.hookText || "").slice(0, 100),
+    }));
 
     const zaehlNach = new Map(zaehl.map((r) => [r.track, r]));
     const planNach = new Map(plan.map((r) => [r.id, r.enabled]));
