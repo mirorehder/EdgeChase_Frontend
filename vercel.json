@@ -1,6 +1,6 @@
 {
   "framework": "nextjs",
-  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- . ':(exclude)coupon-automation' ':(exclude)docs'",
+  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- . ':(exclude)coupon-automation' ':(exclude)dashboard' ':(exclude)docs'",
   "crons": [
     {
       "path": "/api/cron",
