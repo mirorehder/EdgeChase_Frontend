@@ -15,9 +15,9 @@ Noch nicht dabei: Aufrufe pro Sparte (Instagram), Overground, Gutschein-Automat.
 ## Einrichten in Vercel
 
 1. Neues Projekt aus dem GitHub-Repo, **Root Directory: `dashboard`**.
-2. Variable `CONTENT_DATABASE_URL` setzen: Verbindungsadresse der gemeinsamen Neon-Datenbank.
-   Besser eine Rolle nur mit Leserecht verwenden (Neon: Roles -> neue Rolle, dann `GRANT SELECT` auf die Tabellen
-   `PromoVideo`, `TrackSchedule`, `PostZeitplan`, `DailyConfig`, `ActivityLog`).
+2. Datenbank verbinden: in Vercel *Storage* -> Neon-Datenbank **edgechase-content-generator** -> *Projects* ->
+   *Connect Project* -> `content-dashboard`. Das setzt `DATABASE_URL` automatisch.
+   (Alternativ `CONTENT_DATABASE_URL` von Hand setzen, z.B. mit einer reinen Lese-Rolle; sie hat Vorrang.)
 3. Optional `DASHBOARD_PASSWORD` für einen zusätzlichen Passwortschutz (der Vercel-Login bleibt aktiv).
 
 ## Lokal

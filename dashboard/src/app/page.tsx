@@ -43,7 +43,7 @@ export default async function Seite() {
 
       {!u.verbunden && (
         <p className="warn">
-          Noch keine Datenbank verbunden. Im Vercel-Projekt fehlt die Variable <code>CONTENT_DATABASE_URL</code>{" "}
+          Noch keine Datenbank verbunden. Im Vercel-Projekt fehlt die Datenbank (<code>DATABASE_URL</code> oder <code>CONTENT_DATABASE_URL</code>){" "}
           (siehe README im Ordner dashboard).
         </p>
       )}

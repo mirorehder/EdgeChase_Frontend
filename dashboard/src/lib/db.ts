@@ -21,12 +21,26 @@ function poolFuer(url: string): Pool {
 
 export type Quelle = "content";
 
-const ENV: Record<Quelle, string> = {
-  content: "CONTENT_DATABASE_URL",
+/**
+ * Welche Variablen die Adresse liefern, in dieser Reihenfolge. Wird das Neon-
+ * Archiv "edgechase-content-generator" mit dem Projekt verbunden, kommt
+ * DATABASE_URL automatisch dazu - CONTENT_DATABASE_URL ist nur nötig, wenn
+ * man eine eigene (z.B. nur lesende) Rolle verwenden will.
+ */
+const ENV: Record<Quelle, string[]> = {
+  content: ["CONTENT_DATABASE_URL", "DATABASE_URL"],
 };
 
+function adresse(quelle: Quelle): string | null {
+  for (const name of ENV[quelle]) {
+    const wert = process.env[name]?.trim();
+    if (wert) return wert;
+  }
+  return null;
+}
+
 export function istVerbunden(quelle: Quelle): boolean {
-  return !!process.env[ENV[quelle]]?.trim();
+  return adresse(quelle) !== null;
 }
 
 export async function lese<T = Record<string, unknown>>(
@@ -34,8 +48,8 @@ export async function lese<T = Record<string, unknown>>(
   sql: string,
   params: unknown[] = [],
 ): Promise<T[]> {
-  const url = process.env[ENV[quelle]]?.trim();
-  if (!url) throw new Error(`${ENV[quelle]} ist nicht gesetzt.`);
+  const url = adresse(quelle);
+  if (!url) throw new Error(`${ENV[quelle].join(" / ")} ist nicht gesetzt.`);
   const client = await poolFuer(url).connect();
   try {
     await client.query("BEGIN READ ONLY");
