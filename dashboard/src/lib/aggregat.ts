@@ -8,8 +8,10 @@ export type SpartenKennzahl = {
   views30: number;
   likes30: number;
   kommentare30: number;
-  /** Anteil der Videos mit auslesbaren Zahlen. */
+  /** Videos mit auslesbaren Zahlen (Likes/Kommentare). */
   ausgelesen: number;
+  /** Videos mit auslesbaren Aufrufen. */
+  mitAufrufen: number;
   top: { titel: string; views: number; permalink: string | null; postedAt: Date }[];
 };
 
@@ -46,18 +48,21 @@ export async function berechneKennzahlen(posts: PostMitId[]): Promise<Kennzahlen
         likes30: 0,
         kommentare30: 0,
         ausgelesen: 0,
+        mitAufrufen: 0,
         top: [],
       } satisfies SpartenKennzahl);
     z.videos30++;
     const w = proPost.get(p.mediaId);
     if (w && (w.views !== null || w.likes !== null)) {
       z.ausgelesen++;
-      const views = w.views ?? 0;
-      z.views30 += views;
-      if (p.postedAt.getTime() >= grenze7) z.views7 += views;
       z.likes30 += w.likes ?? 0;
       z.kommentare30 += w.kommentare ?? 0;
-      z.top.push({ titel: p.titel, views, permalink: w.permalink, postedAt: p.postedAt });
+      if (w.views !== null) {
+        z.mitAufrufen++;
+        z.views30 += w.views;
+        if (p.postedAt.getTime() >= grenze7) z.views7 += w.views;
+        z.top.push({ titel: p.titel, views: w.views, permalink: w.permalink, postedAt: p.postedAt });
+      }
     }
     proSparte.set(p.track, z);
   }

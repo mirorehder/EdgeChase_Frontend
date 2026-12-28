@@ -43,6 +43,8 @@ export type KontoErgebnis = {
   konto: Konto;
   tokenVorhanden: boolean;
   fehler: string | null;
+  /** Meldung von Instagram, falls die Aufrufe (Insights) nicht lesbar sind - Likes und Kommentare gehen dann trotzdem. */
+  insightsFehler: string | null;
   werte: Map<string, Kennzahl>;
 };
 
@@ -50,7 +52,10 @@ const speicher = new Map<string, { zeit: number; wert: Kennzahl }>();
 
 type BatchAntwort = { code: number; body: string } | null;
 
-async function batchAbfrage(token: string, ids: string[]): Promise<Map<string, Kennzahl>> {
+async function batchAbfrage(
+  token: string,
+  ids: string[],
+): Promise<{ werte: Map<string, Kennzahl>; insightsFehler: string | null }> {
   const batch = ids.flatMap((id) => [
     { method: "GET", relative_url: `${id}?fields=like_count,comments_count,permalink` },
     { method: "GET", relative_url: `${id}/insights?metric=views,reach` },
@@ -73,6 +78,7 @@ async function batchAbfrage(token: string, ids: string[]): Promise<Map<string, K
   }
   const teile = JSON.parse(roh) as BatchAntwort[];
   const ergebnis = new Map<string, Kennzahl>();
+  let insightsFehler: string | null = null;
 
   ids.forEach((id, i) => {
     const felder = teile[i * 2];
@@ -88,6 +94,15 @@ async function batchAbfrage(token: string, ids: string[]): Promise<Map<string, K
       k.kommentare = j.comments_count ?? null;
       k.permalink = j.permalink ?? null;
     }
+    if (insights && insights.code !== 200 && !insightsFehler) {
+      try {
+        insightsFehler =
+          (JSON.parse(insights.body) as { error?: { message?: string } }).error?.message ??
+          `Fehlercode ${insights.code}`;
+      } catch {
+        insightsFehler = `Fehlercode ${insights.code}`;
+      }
+    }
     if (insights && insights.code === 200) {
       const j = JSON.parse(insights.body) as {
         data?: { name: string; values?: { value: number }[]; total_value?: { value: number } }[];
@@ -100,7 +115,7 @@ async function batchAbfrage(token: string, ids: string[]): Promise<Map<string, K
     }
     ergebnis.set(id, k);
   });
-  return ergebnis;
+  return { werte: ergebnis, insightsFehler };
 }
 
 export async function ladeKennzahlen(konto: Konto, ids: string[]): Promise<KontoErgebnis> {
@@ -109,6 +124,7 @@ export async function ladeKennzahlen(konto: Konto, ids: string[]): Promise<Konto
     konto,
     tokenVorhanden: !!token,
     fehler: null,
+    insightsFehler: null,
     werte: new Map(),
   };
   if (!token) return ergebnis;
@@ -124,7 +140,8 @@ export async function ladeKennzahlen(konto: Konto, ids: string[]): Promise<Konto
   try {
     for (let i = 0; i < offen.length; i += BATCH) {
       const teil = offen.slice(i, i + BATCH);
-      const werte = await batchAbfrage(token, teil);
+      const { werte, insightsFehler } = await batchAbfrage(token, teil);
+      if (insightsFehler && !ergebnis.insightsFehler) ergebnis.insightsFehler = insightsFehler;
       for (const [id, wert] of werte) {
         // Nur Treffer merken, bei denen wirklich etwas ankam.
         if (wert.views !== null || wert.likes !== null) {
