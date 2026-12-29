@@ -131,7 +131,7 @@ export function DailySettings({
         <>
           <p className="chat-hint">
             {settings.enabled
-              ? `Jeden Morgen um 08:00 UTC: ${settings.clipCount} Clips à ${settings.maxSecondsPerScene}s, Stil „${settings.textStyle}". ` +
+              ? `Jeden Tag um 17:00 UTC (18:00 Schweizer Zeit im Winter, 19:00 im Sommer): ${settings.clipCount} Clips à ${settings.maxSecondsPerScene}s, Stil „${settings.textStyle}". ` +
                 `Video-Text: ${settings.hookMode === "eigene" ? `${hookAnzahl} eigene (rotierend)` : "per KI"}. ` +
                 `Caption: ${settings.captionMode === "eigene" ? `${captionAnzahl} eigene (rotierend)` : "per KI"}.`
               : "Abgeschaltet - der Zeitplan legt derzeit kein Video an."}

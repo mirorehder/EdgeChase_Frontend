@@ -167,7 +167,7 @@ Komposition weiter.
 1. Repository importieren, alle Umgebungsvariablen aus `.env.example`
    hinterlegen (inkl. eines frei gewählten `CRON_SECRET`).
 2. `vercel.json` registriert den täglichen Cron-Job automatisch
-   (`/api/cron`, aktuell 08:00 UTC - Uhrzeit dort anpassbar). Vercel setzt
+   (`/api/cron`, aktuell 17:00 UTC - Uhrzeit dort anpassbar). Vercel setzt
    bei Cron-Aufrufen automatisch den Header
    `Authorization: Bearer <CRON_SECRET>`, sobald diese Variable gesetzt ist.
 3. `npx prisma migrate deploy` einmalig gegen die Neon-Datenbank laufen
