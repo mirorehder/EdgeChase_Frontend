@@ -140,7 +140,7 @@ export default async function Seite() {
       <header>
         <h1>Content-Dashboard</h1>
         <p className="klein">
-          Nur lesen · Stand {zeit(new Date())} (Schweizer Zeit) · Tageslauf 09:00, Nachhol-Läufe stündlich bis 17:00
+          Nur lesen · Stand {zeit(new Date())} (Schweizer Zeit) · Tageslauf 18:00 (Winterzeit), Nachhol-Läufe stündlich bis 00:00
         </p>
       </header>
 

@@ -57,7 +57,7 @@ async function heuteGeplant(track: Track): Promise<boolean> {
  *  4. Sounds auffuellen, wenn der letzte Zufluss zu lange her ist.
  *  5. Neue Clips auswerten.
  *
- * Laeuft stuendlich von 09:00 bis 16:00 UTC: jeder Lauf beginnt mit frischer
+ * Laeuft stuendlich von 18:00 bis 23:00 UTC: jeder Lauf beginnt mit frischer
  * Verschachtelungstiefe und schafft ein bis zwei Auftraege.
  *
  * Er legt nie etwas doppelt an: geplant wird nur, wo heute noch nichts steht.

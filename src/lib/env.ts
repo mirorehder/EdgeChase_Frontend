@@ -93,7 +93,7 @@ export const env = {
    * nachziehen, damit das Dashboard nicht die Unwahrheit sagt.
    */
   get cronScheduleLabel() {
-    return process.env.CRON_SCHEDULE_LABEL || "08:00 UTC";
+    return process.env.CRON_SCHEDULE_LABEL || "17:00 UTC";
   },
   get remotionAwsAccessKeyId() {
     return required("REMOTION_AWS_ACCESS_KEY_ID");
