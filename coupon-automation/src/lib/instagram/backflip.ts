@@ -1,6 +1,7 @@
 import { prisma } from "../db";
 import { sendePush } from "../push";
-import { ladeNutzerProfil, sendePrivateAntwort } from "./graph";
+import { antworteAufKommentar, ladeNutzerProfil, sendePrivateAntwort } from "./graph";
+import { formuliereBackflipAntwort, formuliereBackflipDmVariiert } from "./backflip_antwort";
 import { leseNameAusHandle, leseNameAusText } from "./namen";
 import { istEchterName } from "./namenspruefung";
 
@@ -9,7 +10,10 @@ import { istEchterName } from "./namenspruefung";
  *
  * Wer "Backflip" unter ein Video kommentiert, bekommt den Link zur Warteliste
  * als private Antwort auf den Kommentar - kurz, auf Deutsch, mit Vornamen. Mehr
- * muss die Person nicht tun.
+ * muss die Person nicht tun. Zusätzlich antworten wir öffentlich unter dem
+ * Kommentar ("schau in deine DMs"), damit die Nachricht nicht in den
+ * Nachrichtenanfragen untergeht. Beide Texte sind persönlich und wechseln
+ * (backflip_antwort.ts).
  *
  * Läuft in der normalen Kommentar-Verarbeitung (verarbeitung.ts), also mit
  * denselben Garantien wie der Namens-Automat: der Kommentar wird zuerst
@@ -28,7 +32,10 @@ export function istBackflipKommentar(text: string | null | undefined): boolean {
   return /\bback[\s-]?flips?\b/i.test(text ?? "");
 }
 
-/** Die DM: kurz und knapp. */
+/**
+ * Die feste Grundform der DM. Verschickt wird sie nur noch als Rückfall; im
+ * Normalfall formuliert backflip_antwort.ts jede Nachricht neu.
+ */
 export function formuliereBackflipDm(name: string | null, link: string = BACKFLIP_LINK): string {
   const anrede = name ? `Hey ${name}!` : "Hey!";
   return `${anrede} 👋 Danke fürs Kommentieren. Hier ist der Link, um dich in die Backflip-Warteliste einzutragen: ${link}`;
@@ -46,7 +53,12 @@ export type BackflipAbschluss = {
   hinweis?: string;
   name?: string;
   dmGesendet?: boolean;
+  antwortGesendet?: boolean;
+  antwortText?: string;
 };
+
+/** So viele frühere Antworten bekommt das Modell als Negativbeispiel. */
+const NEGATIVBEISPIELE = 8;
 
 /**
  * Der Vorname für die Anrede: aus dem Profil, sonst aus dem Handle - und der
@@ -123,32 +135,71 @@ export async function verarbeiteBackflipKommentar(zeile: {
         data: { igScopedId: zeile.authorId, mediaId: zeile.mediaId, ...daten },
       });
 
+  let dmGesendet = false;
+  let dmFehler: string | undefined;
   try {
-    await sendePrivateAntwort(zeile.id, formuliereBackflipDm(name));
+    await sendePrivateAntwort(zeile.id, await formuliereBackflipDmVariiert(name, BACKFLIP_LINK));
+    dmGesendet = true;
   } catch (fehler) {
-    const text = fehler instanceof Error ? fehler.message : String(fehler);
-    await prisma.backflipTeilnahme.update({
-      where: { id: teilnahme.id },
-      data: { status: "fehler", hinweis: `DM fehlgeschlagen: ${text}`.slice(0, 500) },
-    });
-    return {
-      status: "verarbeitet",
-      name: name ?? undefined,
-      dmGesendet: false,
-      hinweis: `Backflip: DM fehlgeschlagen: ${text}`.slice(0, 500),
-    };
+    dmFehler = fehler instanceof Error ? fehler.message : String(fehler);
   }
 
-  await prisma.backflipTeilnahme.update({
-    where: { id: teilnahme.id },
-    data: { status: "link_gesendet", linkGesendetAm: new Date() },
+  if (dmFehler !== undefined) {
+    await prisma.backflipTeilnahme.update({
+      where: { id: teilnahme.id },
+      data: { status: "fehler", hinweis: `DM fehlgeschlagen: ${dmFehler}`.slice(0, 500) },
+    });
+  } else {
+    await prisma.backflipTeilnahme.update({
+      where: { id: teilnahme.id },
+      data: { status: "link_gesendet", linkGesendetAm: new Date() },
+    });
+  }
+
+  // Öffentliche Antwort unter dem Kommentar. Ging die DM nicht raus, steht der
+  // Link selbst in der Antwort - sonst bliebe die Person ohne ihn, denn einen
+  // zweiten Versuch gibt es erst, wenn sie nochmal kommentiert.
+  const frühere = await prisma.instagramComment.findMany({
+    where: { antwortText: { not: null }, text: { contains: "flip", mode: "insensitive" } },
+    orderBy: { createdAt: "desc" },
+    take: NEGATIVBEISPIELE,
+    select: { antwortText: true },
+  });
+  const antwortText = await formuliereBackflipAntwort({
+    name,
+    link: BACKFLIP_LINK,
+    zuletzt: frühere.map((z) => z.antwortText!).filter(Boolean),
+    dmGelungen: dmGesendet,
   });
 
-  await sendePush({
-    titel: "Backflip-Warteliste",
-    rumpf: `${name ?? "Jemand"} hat den Link zur Warteliste bekommen.`,
-    url: "/",
-  }).catch(() => {});
+  let antwortGesendet = false;
+  let antwortFehler: string | undefined;
+  try {
+    await antworteAufKommentar(zeile.id, antwortText);
+    antwortGesendet = true;
+  } catch (fehler) {
+    antwortFehler = fehler instanceof Error ? fehler.message : String(fehler);
+  }
 
-  return { status: "verarbeitet", name: name ?? undefined, dmGesendet: true };
+  if (dmGesendet) {
+    await sendePush({
+      titel: "Backflip-Warteliste",
+      rumpf: `${name ?? "Jemand"} hat den Link zur Warteliste bekommen.`,
+      url: "/",
+    }).catch(() => {});
+  }
+
+  const hinweise = [
+    dmFehler ? `Backflip: DM fehlgeschlagen: ${dmFehler}` : null,
+    antwortFehler ? `Antwort fehlgeschlagen: ${antwortFehler}` : null,
+  ].filter(Boolean);
+
+  return {
+    status: "verarbeitet",
+    name: name ?? undefined,
+    dmGesendet,
+    antwortGesendet,
+    antwortText: antwortGesendet ? antwortText : undefined,
+    hinweis: hinweise.length ? hinweise.join(" | ").slice(0, 500) : undefined,
+  };
 }

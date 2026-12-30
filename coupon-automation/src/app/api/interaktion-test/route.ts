@@ -2,10 +2,11 @@ import { NextRequest, NextResponse } from "next/server";
 import { prisma } from "@/lib/db";
 import { env } from "@/lib/env";
 import {
-  formuliereBackflipDm,
+  BACKFLIP_LINK,
   istBackflipEingeschaltet,
   istBackflipKommentar,
 } from "@/lib/instagram/backflip";
+import { formuliereBackflipAntwort, formuliereBackflipDmVariiert } from "@/lib/instagram/backflip_antwort";
 import { ladeNutzerProfil } from "@/lib/instagram/graph";
 import { baueInteraktionsCode } from "@/lib/instagram/interaktion";
 import {
@@ -174,7 +175,15 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({
       text,
       trifftBackflip: istBackflipKommentar(text),
-      dm: formuliereBackflipDm(name || null),
+      // Nur eine Vorschau: nichts wird verschickt, nichts gespeichert. Jeder
+      // Aufruf formuliert neu - so lässt sich die Abwechslung beurteilen.
+      dm: await formuliereBackflipDmVariiert(name || null, BACKFLIP_LINK),
+      antwort: await formuliereBackflipAntwort({
+        name: name || null,
+        link: BACKFLIP_LINK,
+        zuletzt: [],
+        dmGelungen: true,
+      }),
       eingeschaltet: await istBackflipEingeschaltet(),
     });
   }

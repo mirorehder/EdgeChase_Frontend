@@ -16,7 +16,7 @@ import { env } from "../env";
  * Negativbeispiel mit.
  */
 
-const MODELL = "gemini-3.1-flash-lite";
+export const MODELL = "gemini-3.1-flash-lite";
 
 /** Länger als das wird unter einem Reel nicht mehr gelesen. */
 const MAX_ZEICHEN = 220;
@@ -125,7 +125,7 @@ function ausVorrat(name: string, sprache: "de" | "en", dmGelungen: boolean): str
  * Räumt auf, was Sprachmodelle gern danebenlegen: Anführungszeichen um die
  * ganze Antwort, Zeilenumbrüche, ein vorangestelltes "Antwort:".
  */
-function saeubern(roh: string): string {
+export function saeubern(roh: string): string {
   return roh
     .trim()
     .replace(/^["'„»]|["'"«]$/g, "")
